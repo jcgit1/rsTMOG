@@ -160,6 +160,25 @@ rstmog --smoke             render every page headless; non-zero on failure
 rstmog --version
 ```
 
+## Disk report
+
+Read and write rates come from `/proc/diskstats`. The model and SSD/HDD
+flag come from a couple of files under `/sys/class/block`. Those files
+are not laid out the same way on every kernel: a LUKS root is a mapper
+name, and a partition often has no model or rotational file of its own.
+When a machine shows dashes or `?` for a disk, send that person
+[packaging/disk-report-kit/rstmog-disk-report-kit.tar.gz](packaging/disk-report-kit/rstmog-disk-report-kit.tar.gz).
+The steps inside it are written for someone who does not use a terminal
+often. From a checkout of this repo, the same collector is:
+
+```sh
+bash scripts/disk-report/collect.sh
+```
+
+It writes `rstmog-disk-report-*.tar.gz` in the current directory. Serial
+numbers, the hostname, home paths, and UUIDs are removed first. Details
+are in [scripts/disk-report/README.md](scripts/disk-report/README.md).
+
 ## Credits
 
 TMOG (Task Manager OG) was created by David W. Plummer, known as Dave

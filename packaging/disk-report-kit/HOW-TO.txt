@@ -1,0 +1,98 @@
+How to send a disk report
+
+rsTMOG is missing some disk information on your computer. These steps
+collect how your version of Linux describes disks, and pack that into
+one file you can send back.
+
+The check only reads. It does not change your computer, and it does
+not ask for your password. It takes about a minute.
+
+
+1. Unpack the file you were sent.
+
+   Right-click rstmog-disk-report-kit.tar.gz and choose Extract Here.
+   A folder named rstmog-disk-report-kit appears. Open that folder.
+   You should see two files: HOW-TO.txt (this page) and collect.sh.
+
+
+2. Open a terminal in that folder.
+
+   Right-click an empty part of the folder. If you see Open Terminal
+   Here, or Open in Terminal, choose it. Then go to step 3.
+
+   If that menu item is missing:
+
+   - Open the Terminal app from your application menu.
+   - Type cd and a space. Do not press Enter yet.
+   - Drag the rstmog-disk-report-kit folder onto the terminal.
+   - Press Enter.
+
+   If the pasted path starts with file://, delete those seven
+   characters, then press Enter.
+
+
+3. Collect the report.
+
+   Copy this line, paste it into the terminal, and press Enter:
+
+   bash collect.sh
+
+   Wait until the terminal prints:
+
+   Send the archive.
+
+   The line just above that starts with the word Archive. That line
+   is the name of the file to send.
+
+
+4. Send that file.
+
+   In the rstmog-disk-report-kit folder, find the new file. Its name
+   starts with rstmog-disk-report- and ends with .tar.gz. It is a
+   different file from the kit you unpacked. Today's date is in the
+   name.
+
+   Reply to the person who sent you this kit, and attach that new
+   file. Add one sentence about what you see. For example: the
+   Summary page shows dashes, the Disks page shows a question mark,
+   or a busy number stays at 0.
+
+   If you do not have that message anymore, open this page and attach
+   the same file, with the same sentence:
+
+   https://github.com/jcgit1/rsTMOG/issues/new
+
+
+Putting the sentence inside the report
+
+You can store that sentence in the report. Use this line in step 3
+instead. Keep the quotes, and change the words inside them:
+
+bash collect.sh --note "Summary page shows dashes for the disk"
+
+
+What is in the file
+
+These are removed before the file is written:
+
+- the computer's name
+- serial numbers
+- your username and home folder
+- usernames and passwords from network disks
+- the long ID of an encrypted disk
+
+You can open the file and look. The first file inside is summary.txt.
+You do not have to. Sending the .tar.gz is enough.
+
+
+If the terminal says something else
+
+"This collector needs bash."
+Type bash, press Enter, and run the command from step 3 again.
+
+"Stopping: ... under 1 GB."
+Free some disk space, then run the command again. The report itself
+is small.
+
+"Unknown argument" or "Interval must be a number of seconds."
+The line was changed. Paste it again exactly as it is written above.
