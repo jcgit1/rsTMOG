@@ -38,6 +38,10 @@ pub struct Snapshot {
     pub temps: Vec<tmog_core::hwmon::Reading>,
     pub cpu_temp: Option<tmog_core::hwmon::Reading>,
     pub gpu: Option<GpuInfo>,
+    /// Every GPU this host reports (discrete via NVML, integrated via DRM).
+    pub gpus: Vec<GpuInfo>,
+    /// Per-GPU histories keyed by `GpuInfo.id`: busy %, VRAM %, °C, watts.
+    pub gpu_hist: Vec<GpuHist>,
     pub psi_memory: Option<(PsiAvg, Option<PsiAvg>)>,
     pub psi_io: Option<(PsiAvg, Option<PsiAvg>)>,
     /// Memory stall since the previous tick. `None` on the first sample
@@ -93,6 +97,24 @@ const HIST_LEN: usize = 240; // ~4 min at 1 Hz
 /// series are (tick, bytes_per_second) pairs — read/rx and write/tx.
 pub type RateHistory = Vec<(String, Vec<(u64, f64)>, Vec<(u64, f64)>)>;
 
+/// One GPU's scrolling series. `id` matches `GpuInfo.id`.
+#[derive(Debug, Clone, Default)]
+pub struct GpuHist {
+    pub id: String,
+    pub busy: Vec<(u64, f64)>,
+    pub vram: Vec<(u64, f64)>,
+    pub temp: Vec<(u64, f64)>,
+    pub power: Vec<(u64, f64)>,
+}
+
+struct GpuTick {
+    id: String,
+    busy: Option<f64>,
+    vram: Option<f64>,
+    temp: Option<f64>,
+    power: Option<f64>,
+}
+
 /// Mutable sampling state between ticks (previous jiffies, passwd cache,
 /// NVML handle, rate baselines).
 pub struct Sampler {
@@ -130,6 +152,9 @@ pub struct Sampler {
     detail_requested: bool,
     /// first present cpu, for the cpufreq readout (found at identity refresh)
     cpu0: Option<usize>,
+    /// pci.ids device names, loaded once (integrated GPUs have no NVML name).
+    pci_names: std::collections::HashMap<(u16, u16), String>,
+    pci_names_loaded: bool,
     pub snapshot: Snapshot,
 }
 
@@ -178,6 +203,8 @@ impl Sampler {
             detail_cursor: 0,
             detail_requested: false,
             cpu0: None,
+            pci_names: std::collections::HashMap::new(),
+            pci_names_loaded: false,
             snapshot: Snapshot::default(),
         }
     }
@@ -387,10 +414,16 @@ impl Sampler {
             }
         }
 
-        // ---- gpu (light tier: every tick, but reuse one handle) ------
-        if let Some(nvml) = &self.nvml {
-            self.snapshot.gpu = nvml.sample(0);
+        // ---- gpu (light tier: every tick, but reuse one NVML handle) --
+        // Discrete NVIDIA via NVML; the built-in GPU (and any other card
+        // NVML does not cover) via DRM sysfs.
+        if !self.pci_names_loaded {
+            self.pci_names = tmog_core::gpu::load_pci_names();
+            self.pci_names_loaded = true;
         }
+        let gpus = tmog_core::gpu::collect(root, self.nvml.as_ref(), &self.pci_names);
+        self.snapshot.gpu = tmog_core::gpu::primary(&gpus).cloned();
+        self.snapshot.gpus = gpus;
 
         // ---- psi ----------------------------------------------------
         self.snapshot.psi_memory = tmog_core::pressure::collect_pressure(root, "memory")
@@ -491,19 +524,65 @@ impl Sampler {
         if let Some(ref ct) = self.snapshot.cpu_temp {
             push(&mut self.snapshot.hist_temp, Some(ct.value));
         }
-        // GPU busy % and temperature °C: push an explicit None gap when
-        // NVML is present but a tick's read failed (get_or_insert so the
-        // series starts lazily when a GPU exists). Temperature is Celsius
-        // as NVML reports it.
-        if self.nvml.is_some() {
-            let gpu = self.snapshot.gpu.as_ref();
-            let busy = gpu.and_then(|g| g.busy_percent);
+        // Summary graphs follow the primary (discrete) GPU. A failed read
+        // pushes a NaN gap so the trace breaks instead of freezing.
+        // Per-device series feed the GPU page, including the integrated GPU.
+        if self.snapshot.gpu.is_some() || self.snapshot.hist_gpu.is_some() {
+            let busy = self.snapshot.gpu.as_ref().and_then(|g| g.busy_percent);
+            let temp = self.snapshot.gpu.as_ref().and_then(|g| g.temp_c);
             push(self.snapshot.hist_gpu.get_or_insert_with(Vec::new), busy);
-            let temp = gpu.and_then(|g| g.temp_c);
             push(
                 self.snapshot.hist_gpu_temp.get_or_insert_with(Vec::new),
                 temp,
             );
+        }
+        let gpu_samples: Vec<GpuTick> = self
+            .snapshot
+            .gpus
+            .iter()
+            .map(|g| {
+                let vram = match (g.mem_used_mib, g.mem_total_mib) {
+                    (Some(u), Some(total)) if total > 0 => Some(u as f64 * 100.0 / total as f64),
+                    _ => None,
+                };
+                GpuTick {
+                    id: g.id.clone(),
+                    busy: g.busy_percent,
+                    vram,
+                    temp: g.temp_c,
+                    power: g.power_draw_w,
+                }
+            })
+            .collect();
+        let live_ids: Vec<String> = gpu_samples.iter().map(|s| s.id.clone()).collect();
+        for sample in &gpu_samples {
+            let hist = if let Some(h) = self
+                .snapshot
+                .gpu_hist
+                .iter_mut()
+                .find(|h| h.id == sample.id)
+            {
+                h
+            } else {
+                self.snapshot.gpu_hist.push(GpuHist {
+                    id: sample.id.clone(),
+                    ..GpuHist::default()
+                });
+                self.snapshot.gpu_hist.last_mut().unwrap()
+            };
+            push(&mut hist.busy, sample.busy);
+            push(&mut hist.vram, sample.vram);
+            push(&mut hist.temp, sample.temp);
+            push(&mut hist.power, sample.power);
+        }
+        for hist in &mut self.snapshot.gpu_hist {
+            if live_ids.iter().any(|id| id == &hist.id) {
+                continue;
+            }
+            push(&mut hist.busy, None);
+            push(&mut hist.vram, None);
+            push(&mut hist.temp, None);
+            push(&mut hist.power, None);
         }
 
         // disk rates (physical candidates only, matching the page filter)

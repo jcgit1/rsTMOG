@@ -311,29 +311,38 @@ fn self_test() -> i32 {
         ));
     }
 
-    match tmog_core::gpu::Nvml::new() {
-        Some(n) => {
-            let gpus = n.sample_all();
-            check("gpu (NVML)", Ok(()));
-            for g in gpus {
-                let fmt = |o: Option<f64>, unit: &str| {
-                    o.map(|v| format!("{v:.0}{unit}"))
-                        .unwrap_or_else(|| "-".into())
-                };
-                detail(&format!(
-                    "GPU{} {}: busy {} mem {}MiB clk {}MHz power {}/{}W temp {}",
-                    g.index,
-                    g.name,
-                    fmt(g.busy_percent, "%"),
-                    g.mem_used_mib.map(|m| m.to_string()).unwrap_or("-".into()),
-                    fmt(g.graphics_clock_mhz.map(|c| c as f64), ""),
-                    fmt(g.power_draw_w, ""),
-                    fmt(g.power_limit_w, ""),
-                    fmt(g.temp_c, "C"),
-                ));
-            }
+    let nvml = tmog_core::gpu::Nvml::new();
+    if nvml.is_none() {
+        line("warn  gpu: NVML unavailable (no driver or headless)");
+    }
+    let pci_names = tmog_core::gpu::load_pci_names();
+    let gpus = tmog_core::gpu::collect(Path::new("/"), nvml.as_ref(), &pci_names);
+    if gpus.is_empty() {
+        line("warn  gpu: none reported");
+    } else {
+        check("gpu", Ok(()));
+        for g in gpus {
+            let fmt = |o: Option<f64>, unit: &str| {
+                o.map(|v| format!("{v:.0}{unit}"))
+                    .unwrap_or_else(|| "-".into())
+            };
+            let kind = match g.kind {
+                tmog_core::gpu::GpuKind::Integrated => "iGPU",
+                tmog_core::gpu::GpuKind::Discrete => "dGPU",
+                tmog_core::gpu::GpuKind::Other => "GPU",
+            };
+            detail(&format!(
+                "{kind} {} {}: busy {} mem {}MiB clk {}MHz power {}/{}W temp {}",
+                g.index,
+                g.name,
+                fmt(g.busy_percent, "%"),
+                g.mem_used_mib.map(|m| m.to_string()).unwrap_or("-".into()),
+                fmt(g.graphics_clock_mhz.map(|c| c as f64), ""),
+                fmt(g.power_draw_w, ""),
+                fmt(g.power_limit_w, ""),
+                fmt(g.temp_c, "C"),
+            ));
         }
-        None => line("warn  gpu: NVML unavailable (no driver or headless)"),
     }
 
     if failures == 0 {
@@ -411,6 +420,7 @@ fn main() -> anyhow::Result<()> {
             let page = match args.next().as_deref() {
                 None | Some("summary") => gui::Page::Summary,
                 Some("cpu") => gui::Page::Cpu,
+                Some("gpu") => gui::Page::Gpu,
                 Some("memory") => gui::Page::Memory,
                 Some("disks") => gui::Page::Disks,
                 Some("network") => gui::Page::Network,
@@ -469,6 +479,7 @@ fn main() -> anyhow::Result<()> {
             let pages = [
                 ("summary", gui::Page::Summary),
                 ("cpu", gui::Page::Cpu),
+                ("gpu", gui::Page::Gpu),
                 ("memory", gui::Page::Memory),
                 ("disks", gui::Page::Disks),
                 ("network", gui::Page::Network),
