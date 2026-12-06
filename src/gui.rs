@@ -14,6 +14,7 @@ use tmog_core::settings::Settings;
 pub enum Page {
     Summary,
     Cpu,
+    Gpu,
     Memory,
     Disks,
     Network,
@@ -252,6 +253,7 @@ impl eframe::App for App {
                 for (label, p) in [
                     ("Summary", Page::Summary),
                     ("CPU", Page::Cpu),
+                    ("GPU", Page::Gpu),
                     ("Memory", Page::Memory),
                     ("Disks", Page::Disks),
                     ("Network", Page::Network),
@@ -366,9 +368,40 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 ui.label(format!("{} procs", snap.procs.len()));
-                if let Some(g) = &snap.gpu {
+                let gpus = if !snap.gpus.is_empty() {
+                    snap.gpus.as_slice()
+                } else if let Some(g) = &snap.gpu {
+                    std::slice::from_ref(g)
+                } else {
+                    &[]
+                };
+                let discrete = gpus
+                    .iter()
+                    .filter(|g| g.kind == tmog_core::gpu::GpuKind::Discrete)
+                    .count();
+                let integrated = gpus
+                    .iter()
+                    .filter(|g| g.kind == tmog_core::gpu::GpuKind::Integrated)
+                    .count();
+                for g in gpus {
+                    let mut tag = match g.kind {
+                        tmog_core::gpu::GpuKind::Integrated => "iGPU".to_string(),
+                        _ => "GPU".to_string(),
+                    };
+                    let same = match g.kind {
+                        tmog_core::gpu::GpuKind::Integrated => integrated,
+                        tmog_core::gpu::GpuKind::Discrete => discrete,
+                        tmog_core::gpu::GpuKind::Other => gpus.len(),
+                    };
+                    if same > 1 {
+                        tag.push_str(&g.index.to_string());
+                    }
+                    let pct = match g.busy_percent {
+                        Some(v) => format!("{:.0}%", v.round()),
+                        None => "-".into(),
+                    };
                     ui.separator();
-                    ui.label(format!("GPU {}%", g.busy_percent.unwrap_or(0.0).round()));
+                    ui.label(format!("{tag} {pct}"));
                 }
                 if let Some(t) = &snap.cpu_temp {
                     ui.separator();
@@ -606,6 +639,7 @@ impl App {
         match page {
             Page::Summary => pages::summary_ui(ui, snap),
             Page::Cpu => pages::cpu_ui(ui, snap, &mut self.cpu_core_panel),
+            Page::Gpu => pages::gpu_ui(ui, snap),
             Page::Memory => pages::memory_ui(ui, snap),
             Page::Disks => pages::disks_ui(ui, snap),
             Page::Network => pages::network_ui(ui, snap),

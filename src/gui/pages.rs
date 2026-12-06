@@ -457,6 +457,300 @@ pub fn cpu_ui(ui: &mut egui::Ui, s: &Snapshot, core_panel_mut: &mut Option<usize
     *core_panel_mut = core_panel;
 }
 
+pub fn gpu_ui(ui: &mut egui::Ui, s: &Snapshot) {
+    let gpus: Vec<&tmog_core::gpu::GpuInfo> = if !s.gpus.is_empty() {
+        s.gpus.iter().collect()
+    } else if let Some(g) = &s.gpu {
+        vec![g]
+    } else {
+        Vec::new()
+    };
+    if gpus.is_empty() {
+        ui.heading("GPU");
+        ui.label("no GPU reported");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("gpu_page")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, g) in gpus.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+                let hist = s.gpu_hist.iter().find(|h| h.id == g.id);
+                gpu_section(ui, s, g, hist);
+            }
+        });
+}
+
+fn gpu_section(
+    ui: &mut egui::Ui,
+    s: &Snapshot,
+    g: &tmog_core::gpu::GpuInfo,
+    hist: Option<&crate::sampler::GpuHist>,
+) {
+    ui.heading(format!("{} — {} busy", g.name, dash(g.busy_percent, "%")));
+    ui.label(egui::RichText::new(gpu_identity_line(g)).weak());
+    ui.add_space(4.0);
+    let celsius = |hist: &[(u64, f64)]| {
+        hist.last()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(_, v)| format!("  — {v:.0} °C"))
+            .unwrap_or_default()
+    };
+    let watts = |hist: &[(u64, f64)]| {
+        hist.last()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(_, v)| format!("  — {}", fmt_watts(*v)))
+            .unwrap_or_default()
+    };
+    if let Some(h) = hist.filter(|h| h.busy.iter().any(|(_, v)| v.is_finite())) {
+        ui.label("GPU %");
+        ui.add_space(2.0);
+        let m = hist_model(
+            "gpu",
+            egui::Color32::from_rgb(150, 120, 230),
+            &h.busy,
+            WINDOW,
+            true,
+            "",
+        );
+        super::graph::graph_ui(ui, &m, 90.0);
+        ui.add_space(6.0);
+    }
+    if g.mem_used_mib.is_some() || g.mem_total_mib.is_some() {
+        ui.label("VRAM");
+        let frac = match (g.mem_used_mib, g.mem_total_mib) {
+            (Some(u), Some(t)) if t > 0 => (u as f32 / t as f32).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        let pct = match (g.mem_used_mib, g.mem_total_mib) {
+            (Some(u), Some(t)) if t > 0 => format!(" ({}%)", (u as f64 / t as f64 * 100.0).round()),
+            _ => String::new(),
+        };
+        ui.add(egui::ProgressBar::new(frac).text(format!(
+            "{}{pct}",
+            mem_pair(g.mem_used_mib, g.mem_total_mib)
+        )));
+        ui.add_space(4.0);
+    }
+    if g.gtt_total_mib.is_some_and(|t| t > 0) {
+        ui.label("GTT");
+        let frac = match (g.gtt_used_mib, g.gtt_total_mib) {
+            (Some(u), Some(t)) if t > 0 => (u as f32 / t as f32).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        ui.add(egui::ProgressBar::new(frac).text(mem_pair(g.gtt_used_mib, g.gtt_total_mib)));
+        ui.add_space(4.0);
+    }
+    if let Some(h) = hist.filter(|h| h.vram.iter().any(|(_, v)| v.is_finite())) {
+        ui.label("VRAM %");
+        ui.add_space(2.0);
+        let m = hist_model(
+            "vram",
+            egui::Color32::from_rgb(110, 150, 230),
+            &h.vram,
+            WINDOW,
+            true,
+            "",
+        );
+        super::graph::graph_ui(ui, &m, 70.0);
+        ui.add_space(6.0);
+    }
+    if let Some(h) = hist.filter(|h| h.temp.iter().any(|(_, v)| v.is_finite())) {
+        ui.label(format!("GPU temp °C{}", celsius(&h.temp)));
+        ui.add_space(2.0);
+        let m = hist_model(
+            "gpu_temp",
+            egui::Color32::from_rgb(220, 90, 80),
+            &h.temp,
+            WINDOW,
+            false,
+            " °C",
+        );
+        super::graph::graph_ui(ui, &m, 90.0);
+        ui.add_space(6.0);
+    }
+    if let Some(h) = hist.filter(|h| h.power.iter().any(|(_, v)| v.is_finite())) {
+        ui.label(format!("Power{}", watts(&h.power)));
+        ui.add_space(2.0);
+        let m = hist_model(
+            "power",
+            egui::Color32::from_rgb(230, 170, 60),
+            &h.power,
+            WINDOW,
+            false,
+            " W",
+        );
+        super::graph::graph_ui(ui, &m, 70.0);
+        ui.add_space(6.0);
+    }
+    let rows = gpu_stat_rows(g);
+    if !rows.is_empty() {
+        egui::Grid::new(format!("gpu-stats-{}", g.id))
+            .num_columns(2)
+            .spacing([24.0, 4.0])
+            .show(ui, |ui| {
+                for (k, v) in rows {
+                    ui.label(k);
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+    }
+    if !g.clients.is_empty() {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Clients").strong());
+        let mut clients = g.clients.clone();
+        clients.sort_by(|a, b| {
+            b.mem_mib
+                .unwrap_or(0)
+                .cmp(&a.mem_mib.unwrap_or(0))
+                .then(a.pid.cmp(&b.pid))
+        });
+        let extra = clients.len().saturating_sub(12);
+        for c in clients.iter().take(12) {
+            let name = s
+                .procs
+                .iter()
+                .find(|r| r.proc.pid == c.pid)
+                .map(|r| r.proc.display_name())
+                .unwrap_or_else(|| "?".into());
+            let kind = match c.kind {
+                tmog_core::gpu::GpuClientKind::Graphics => "graphics",
+                tmog_core::gpu::GpuClientKind::Compute => "compute",
+            };
+            let mem = c.mem_mib.map(mem_one).unwrap_or_else(|| "-".into());
+            ui.label(format!("{:>7}  {name}  {kind}  {mem}", c.pid));
+        }
+        if extra > 0 {
+            ui.label(egui::RichText::new(format!("+{extra} more")).weak());
+        }
+    }
+}
+
+fn gpu_identity_line(g: &tmog_core::gpu::GpuInfo) -> String {
+    let role = match g.kind {
+        tmog_core::gpu::GpuKind::Integrated => "integrated",
+        tmog_core::gpu::GpuKind::Discrete => "discrete",
+        tmog_core::gpu::GpuKind::Other => "other",
+    };
+    let mut parts = vec![role.to_string()];
+    if !g.driver.is_empty() {
+        parts.push(g.driver.clone());
+    } else if !g.vendor.is_empty() {
+        parts.push(g.vendor.clone());
+    }
+    if let Some(pci) = &g.pci {
+        parts.push(pci.clone());
+    }
+    parts.join(" · ")
+}
+
+fn gpu_stat_rows(g: &tmog_core::gpu::GpuInfo) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut push = |k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            rows.push((k.to_string(), v));
+        }
+    };
+    push(
+        "Memory busy",
+        g.mem_busy_percent.map(|v| format!("{v:.0}%")),
+    );
+    push("Encoder", g.encoder_percent.map(|v| format!("{v:.0}%")));
+    push("Decoder", g.decoder_percent.map(|v| format!("{v:.0}%")));
+    push(
+        "Graphics clock",
+        clock_line(g.graphics_clock_mhz, g.graphics_clock_max_mhz),
+    );
+    push(
+        "Memory clock",
+        g.memory_clock_mhz.map(|m| format!("{m} MHz")),
+    );
+    push("Power", power_line(g.power_draw_w, g.power_limit_w));
+    push("Fan", g.fan_percent.map(|v| format!("{v:.0}%")));
+    push("Voltage", g.voltage_v.map(|v| format!("{v:.2} V")));
+    push("Temperature", g.temp_c.map(|c| format!("{c:.0} °C")));
+    push("PCIe", g.pcie.clone());
+    push(
+        "PCIe traffic",
+        pcie_traffic(g.pcie_rx_kib_s, g.pcie_tx_kib_s),
+    );
+    push("P-state", g.pstate.clone());
+    push("Profile", g.power_profile.clone());
+    rows
+}
+
+fn clock_line(cur: Option<u32>, max: Option<u32>) -> Option<String> {
+    match (cur, max) {
+        (Some(c), Some(m)) if m > 0 && m != c => Some(format!("{c} / {m} MHz")),
+        (Some(c), _) => Some(format!("{c} MHz")),
+        (None, Some(m)) => Some(format!("max {m} MHz")),
+        (None, None) => None,
+    }
+}
+
+fn power_line(draw: Option<f64>, limit: Option<f64>) -> Option<String> {
+    match (draw, limit) {
+        (Some(d), Some(l)) => Some(format!("{} / {}", fmt_watts(d), fmt_watts(l))),
+        (Some(d), None) => Some(fmt_watts(d)),
+        (None, Some(l)) => Some(format!("limit {}", fmt_watts(l))),
+        (None, None) => None,
+    }
+}
+
+fn fmt_watts(w: f64) -> String {
+    if w < 10.0 {
+        format!("{w:.2} W")
+    } else {
+        format!("{w:.0} W")
+    }
+}
+
+fn pcie_traffic(rx: Option<u32>, tx: Option<u32>) -> Option<String> {
+    if rx.is_none() && tx.is_none() {
+        return None;
+    }
+    Some(format!(
+        "rx {}  tx {}",
+        rx.map(kib_rate).unwrap_or_else(|| "-".into()),
+        tx.map(kib_rate).unwrap_or_else(|| "-".into())
+    ))
+}
+
+fn kib_rate(kib: u32) -> String {
+    let bytes = kib as f64 * 1024.0;
+    if bytes >= 1_000_000.0 {
+        format!("{:.1} MB/s", bytes / 1_000_000.0)
+    } else {
+        format!("{kib} KB/s")
+    }
+}
+
+fn mem_pair(used: Option<u64>, total: Option<u64>) -> String {
+    match (used, total) {
+        (Some(u), Some(t)) if u >= 1024 || t >= 1024 => {
+            format!("{:.1} / {:.1} GiB", u as f64 / 1024.0, t as f64 / 1024.0)
+        }
+        (Some(u), Some(t)) => format!("{u} / {t} MiB"),
+        (Some(u), None) => format!("{} used", mem_one(u)),
+        (None, Some(t)) => format!("{} total", mem_one(t)),
+        (None, None) => "-".into(),
+    }
+}
+
+fn mem_one(mib: u64) -> String {
+    if mib >= 1024 {
+        format!("{:.1} GiB", mib as f64 / 1024.0)
+    } else {
+        format!("{mib} MiB")
+    }
+}
+
 fn user_or_uid(p: &tmog_core::process::Proc) -> String {
     p.user.clone().unwrap_or_else(|| match p.uid {
         Some(u) => format!("uid {u}"),
@@ -936,9 +1230,13 @@ pub fn system_ui(ui: &mut egui::Ui, s: &Snapshot) {
             ci.model, ci.logical, ci.cores
         ));
     }
-    // GPU identity sits directly under the CPU line. Live fields come from
-    // the sampler's NVML snapshot (absent when there is no NVIDIA GPU).
-    if let Some(g) = &s.gpu {
+    // GPU identity sits directly under the CPU line. One line per device
+    // the sampler reported (discrete and integrated).
+    if !s.gpus.is_empty() {
+        for g in &s.gpus {
+            ui.label(gpu_system_line(g));
+        }
+    } else if let Some(g) = &s.gpu {
         ui.label(gpu_system_line(g));
     }
 }
@@ -1014,6 +1312,7 @@ mod tests {
             power_draw_w: Some(48.2),
             power_limit_w: None,
             temp_c: Some(62.0),
+            ..Default::default()
         };
         assert_eq!(
             gpu_system_line(&g),
@@ -1032,6 +1331,83 @@ mod tests {
             gpu_system_line(&bare),
             "NVIDIA GeForce RTX 5090 Laptop GPU — - busy, -"
         );
+    }
+
+    #[test]
+    fn gpu_page_shows_both_devices_with_vram_and_temp() {
+        let series = |v: f64| (0u64..20).map(|t| (t, v)).collect::<Vec<_>>();
+        let dev = |id: &str, kind: tmog_core::gpu::GpuKind| tmog_core::gpu::GpuInfo {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            driver: "amdgpu".into(),
+            pci: Some("0000:6b:00.0".into()),
+            busy_percent: Some(4.0),
+            mem_used_mib: Some(1024),
+            mem_total_mib: Some(2048),
+            temp_c: Some(61.0),
+            power_draw_w: Some(12.0),
+            graphics_clock_mhz: Some(1400),
+            ..Default::default()
+        };
+        let snap = Snapshot {
+            gpus: vec![
+                dev("NVIDIA GeForce RTX 5090", tmog_core::gpu::GpuKind::Discrete),
+                dev("Radeon 610M", tmog_core::gpu::GpuKind::Integrated),
+            ],
+            gpu_hist: vec![
+                crate::sampler::GpuHist {
+                    id: "NVIDIA GeForce RTX 5090".into(),
+                    busy: series(30.0),
+                    vram: series(40.0),
+                    temp: series(62.0),
+                    power: series(48.0),
+                },
+                crate::sampler::GpuHist {
+                    id: "Radeon 610M".into(),
+                    busy: series(2.0),
+                    vram: series(50.0),
+                    temp: series(55.0),
+                    power: series(1.0),
+                },
+            ],
+            ..Snapshot::default()
+        };
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 2400.0),
+            )),
+            ..Default::default()
+        };
+        let full = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| gpu_ui(ui, &snap));
+        });
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(ts) => texts.push(ts.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &full.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        let joined = texts.join("\n");
+        assert!(joined.contains("NVIDIA GeForce RTX 5090"), "{joined}");
+        assert!(joined.contains("Radeon 610M"), "{joined}");
+        assert!(joined.contains("discrete"), "{joined}");
+        assert!(joined.contains("integrated"), "{joined}");
+        assert!(joined.contains("VRAM"), "{joined}");
+        assert!(joined.contains("GPU %"), "{joined}");
+        assert!(joined.contains("GPU temp"), "{joined}");
+        assert!(joined.contains("Graphics clock"), "{joined}");
     }
 
     /// Summary graphs are one per line: CPU %, then GPU %, then the
@@ -1069,6 +1445,7 @@ mod tests {
                 power_draw_w: Some(21.0),
                 power_limit_w: None,
                 temp_c: Some(44.0),
+                ..Default::default()
             }),
             ..Snapshot::default()
         };

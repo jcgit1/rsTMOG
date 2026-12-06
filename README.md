@@ -11,16 +11,19 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
 
 ## What you get
 
-- **Eight pages**: Summary (live CPU/temperature trend graphs + readouts),
+- **Nine pages**: Summary (live CPU/temperature trend graphs + readouts),
   CPU (aggregate history graph, per-core bars, topology + freq/governor),
-  Memory (used% graph, ARC-aware stacked composition bar, PSI), Disks
+  GPU (busy, VRAM, temperature, and power graphs for the integrated and
+  discrete GPUs), Memory (used% graph, ARC-aware stacked composition bar, PSI), Disks
   (per-device read/write rate graphs + identity), Network (per-iface
   rx/tx graphs, totals, speed/MAC), Thermals (CPU trend + grouped hwmon
   sensors), Processes (sortable/filterable table, tree view, follow mode,
   right-click End/Force-kill/Suspend/priority/Copy-cmdline), System.
 - **ZFS ARC-aware memory accounting** (the btop view): reclaimable ARC
   folds back into available so a big ARC doesn't fake a full machine.
-- **NVIDIA GPU** via NVML (dlopen'd — no build-time driver dependency).
+- **GPUs**: NVIDIA via NVML (dlopen'd — no build-time driver dependency),
+  plus integrated and discrete AMD/Intel devices from DRM sysfs (busy,
+  VRAM, temperature, clocks, power).
 - **Six themes** (dark + green/amber/blue phosphor + mono + light), live
   switching, persisted — with theme-aware window and tray icons.
 - **System tray**: Open / poll-rate (500/1000/2000 ms) / Quit.
