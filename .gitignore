@@ -2,3 +2,4 @@
 packaging/appimage/dist/
 *.profraw
 .cargo/
+rstmog-disk-report-*/

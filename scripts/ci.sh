@@ -3,6 +3,7 @@
 # cargo-audit/deny are optional extras if installed (they are on llm).
 set -eu
 cd "$(dirname "$0")/.."
+bash scripts/disk-report/collect.sh --self-test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
