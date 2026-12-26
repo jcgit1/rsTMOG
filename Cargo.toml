@@ -31,6 +31,8 @@ tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # Support
 anyhow = "1"
 crossbeam-channel = "0.5"
+# signal handler setup (already in the tree through winit and others)
+libc = "0.2"
 thiserror = "2"
 tmog-core = { path = "crates/tmog-core" }
 

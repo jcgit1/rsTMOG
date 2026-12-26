@@ -2642,6 +2642,7 @@ dependencies = [
  "egui",
  "image",
  "insta",
+ "libc",
  "thiserror 2.0.21",
  "tmog-core",
  "tray-icon",
