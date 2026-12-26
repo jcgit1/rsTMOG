@@ -40,6 +40,16 @@ fn low(d: &DiskRoom) -> impl Iterator<Item = (String, bool)> + '_ {
 }
 
 impl InodeWatch {
+    /// Never checks this machine's disks: what it finds would move the
+    /// Settings window around, or cover it.
+    #[cfg(test)]
+    pub fn off() -> Self {
+        InodeWatch {
+            rx: Some(channel().1),
+            ..Default::default()
+        }
+    }
+
     /// Start checking on the first call, then take in new results. The
     /// check runs on its own thread because a failing disk can block it.
     pub fn poll(&mut self, ctx: &egui::Context) {

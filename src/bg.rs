@@ -80,6 +80,19 @@ impl SamplerHandle {
         }
     }
 
+    /// Always the same snapshot and no thread, so a test sees the same
+    /// data on every machine and in every frame.
+    #[cfg(test)]
+    pub fn fixed(snapshot: Snapshot) -> Self {
+        SamplerHandle {
+            shared: Arc::new(RwLock::new(Arc::new(snapshot))),
+            stop: Arc::new(AtomicBool::new(false)),
+            refresh_ms: Arc::new(AtomicU32::new(1000)),
+            detail_req: Arc::new(Mutex::new(None)),
+            joiner: None,
+        }
+    }
+
     /// Latest published snapshot (cheap: Arc clone under a short read lock).
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.shared.read().unwrap().clone()
