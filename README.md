@@ -15,10 +15,14 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
   CPU (aggregate history graph, per-core bars, topology + freq/governor),
   GPU (busy, VRAM, temperature, and power graphs for the integrated and
   discrete GPUs), Memory (used% graph, ARC-aware stacked composition bar, PSI), Disks
-  (per-device read/write rate graphs + identity), Network (per-iface
+  (per-device read/write rate graphs + identity, capacity and free space,
+  disk tools), Network (per-iface
   rx/tx graphs, totals, speed/MAC), Thermals (CPU trend + grouped hwmon
   sensors), Processes (sortable/filterable table, tree view, follow mode,
   right-click End/Force-kill/Suspend/priority/Copy-cmdline), System.
+- **Disk tools**: filesystem scan, fragmentation check, a map and lookup of
+  what each block is used for, and bad-block reporting in plain words. See
+  [Disk tools](#disk-tools).
 - **ZFS ARC-aware memory accounting** (the btop view): reclaimable ARC
   folds back into available so a big ARC doesn't fake a full machine.
 - **GPUs**: NVIDIA via NVML (dlopen'd — no build-time driver dependency),
@@ -159,9 +163,30 @@ rstmog                     GUI
 rstmog --self-test         live sanity pass over every collector
 rstmog --snapshot          one-shot terminal dashboard
 rstmog --capture <page> <out.png>   headless page render (no GPU/X)
+                           (disk-tools renders the Tools window)
 rstmog --smoke             render every page headless; non-zero on failure
 rstmog --version
 ```
+
+## Disk tools
+
+On the Disks page, the circled "i" on a disk's line shows its capacity and
+the free space and free inodes of each filesystem. **Tools** opens four
+checks. All of them only read; repairs are described, never run.
+
+| Tab | What it does | Uses |
+| --- | --- | --- |
+| Filesystem scan | Looks for errors in the filesystem | `e2fsck -fn`, `btrfs scrub start -B -r` (`btrfs check --readonly` when unmounted), `xfs_scrub -n` / `xfs_repair -n`, `fsck.fat -n` |
+| Fragmentation | Counts the pieces each file is stored in | the kernel's FIEMAP call, no password |
+| Block types | Superblocks, GDT, bitmaps, inode tables, journal, data, free: totals, a map, and lookup by block number | `dumpe2fs`, `debugfs`, `btrfs inspect-internal`, `xfs_db -r`, `fsck.fat -n` |
+| Bad blocks | Explains what the drive and filesystem report, with an optional read of every block | `smartctl`, `badblocks` (read-only mode) |
+
+ext2/3/4, btrfs, xfs and FAT are supported, including inside LUKS and LVM.
+The tools come from your distribution (`e2fsprogs`, `btrfs-progs`,
+`xfsprogs`, `dosfstools`, `smartmontools`); a missing one is named. Checks
+that read the disk directly ask for the administrator password through
+polkit. Scanning a filesystem that is in use can report differences that are
+only files changing mid-scan, and the result says so.
 
 ## Disk report
 

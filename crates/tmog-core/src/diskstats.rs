@@ -167,10 +167,8 @@ fn root_mount_source(mounts: &str) -> Option<&str> {
         .filter(|dev| dev.starts_with("/dev/"))
 }
 
-/// Kernel name (`dm-0`, `nvme1n1p2`) for a `/dev/...` path. diskstats and
-/// sysfs only know kernel names; `/dev/mapper/luks-...` and
-/// `/dev/mapper/vg-root` are udev names for a `dm-N` node.
-fn kernel_block_name(root: &Path, dev: &str) -> Option<String> {
+/// Kernel name for a `/dev/NAME` or `/dev/mapper/NAME` path.
+pub(crate) fn named_block_node(root: &Path, dev: &str) -> Option<String> {
     let name = dev.rsplit('/').next().filter(|n| !n.is_empty())?;
     if dev.strip_prefix("/dev/") == Some(name) && block_node_exists(root, name) {
         return Some(name.to_string());
@@ -183,6 +181,16 @@ fn kernel_block_name(root: &Path, dev: &str) -> Option<String> {
                 return Some(node.file_name()?.to_str()?.to_string());
             }
         }
+    }
+    None
+}
+
+/// Kernel name (`dm-0`, `nvme1n1p2`) for a `/dev/...` path. diskstats and
+/// sysfs only know kernel names; `/dev/mapper/luks-...` and
+/// `/dev/mapper/vg-root` are udev names for a `dm-N` node.
+fn kernel_block_name(root: &Path, dev: &str) -> Option<String> {
+    if let Some(name) = named_block_node(root, dev) {
+        return Some(name);
     }
     // /dev/root, /dev/vg/lv, ...: ask the kernel which device number is
     // mounted. btrfs reports an anonymous 0:N here, which has no node.

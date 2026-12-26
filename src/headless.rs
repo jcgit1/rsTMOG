@@ -12,10 +12,22 @@ use eframe::egui;
 use egui::epaint::TextureId;
 
 pub fn capture(app: &mut App, page: crate::gui::Page, out: &std::path::Path) -> anyhow::Result<()> {
+    let visuals = crate::gui::theme_visuals(app.theme());
+    render(visuals, out, |ctx| {
+        crate::gui::render_page(ctx, app, page);
+    })
+}
+
+/// Draw `ui` and write it as a PNG.
+pub fn render(
+    visuals: egui::Visuals,
+    out: &std::path::Path,
+    mut ui: impl FnMut(&egui::Context),
+) -> anyhow::Result<()> {
     let scale = 1.0f32;
     let (w, h) = (1100u32, 700u32);
     let ctx = egui::Context::default();
-    ctx.set_visuals(crate::gui::theme_visuals(app.theme()));
+    ctx.set_visuals(visuals);
     let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -31,25 +43,28 @@ pub fn capture(app: &mut App, page: crate::gui::Page, out: &std::path::Path) -> 
             ..Default::default()
         },
     );
-    let full_output = ctx.run(raw, |ctx| {
-        crate::gui::render_page(ctx, app, page);
-    });
-    let clipped = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-
-    // full atlas images the backend would upload this pass (Managed(0) =
-    // the font atlas; solid shapes sample the white pixel at uv (0,0))
+    // Two passes: egui lays a window out invisibly the first time it is
+    // shown. Texture updates from both passes make up the atlas.
     let mut textures: std::collections::HashMap<u64, (usize, usize, Vec<u8>)> = Default::default();
-    for (id, delta) in full_output.textures_delta.set.iter() {
-        let egui::epaint::ImageData::Color(ci) = &delta.image;
-        let rgba: Vec<u8> = ci.pixels.iter().flat_map(|c| c.to_array()).collect();
-        apply_delta(
-            &mut textures,
-            id.index(),
-            delta.pos,
-            ci.width(),
-            ci.height(),
-            rgba,
-        );
+    let mut clipped = Vec::new();
+    for pass in 0..2 {
+        raw.time = Some(f64::from(pass));
+        let full_output = ctx.run(raw.clone(), &mut ui);
+        // full atlas images the backend would upload this pass (Managed(0) =
+        // the font atlas; solid shapes sample the white pixel at uv (0,0))
+        for (id, delta) in full_output.textures_delta.set.iter() {
+            let egui::epaint::ImageData::Color(ci) = &delta.image;
+            let rgba: Vec<u8> = ci.pixels.iter().flat_map(|c| c.to_array()).collect();
+            apply_delta(
+                &mut textures,
+                id.index(),
+                delta.pos,
+                ci.width(),
+                ci.height(),
+                rgba,
+            );
+        }
+        clipped = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
     }
     if !textures.contains_key(&0) {
         return Err(anyhow::anyhow!(

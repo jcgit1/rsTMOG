@@ -1,6 +1,7 @@
 //! egui/eframe frontend. v1 shell: sidebar nav, page stack, tick loop,
 //! status footer. The live data is in `Sampler`'s `Snapshot`.
 
+pub mod disk_tools;
 pub mod graph;
 pub mod pages;
 pub mod proc_table;
@@ -41,6 +42,8 @@ pub struct App {
     show_settings: bool,
     /// selected logical core on the CPU page (None = no core panel)
     cpu_core_panel: Option<usize>,
+    /// Disks page: the Tools window and any check it is running
+    disk_tools: disk_tools::DiskTools,
     /// last settings-save failure; shown until a later save succeeds
     settings_error: Option<String>,
     timer_started: bool,
@@ -77,6 +80,7 @@ impl App {
             tray: None,
             show_settings: false,
             cpu_core_panel: None,
+            disk_tools: disk_tools::DiskTools::default(),
             settings_error: None,
             timer_started: false,
             action_tx,
@@ -147,6 +151,7 @@ impl App {
             tray: None,
             show_settings: false,
             cpu_core_panel: None,
+            disk_tools: disk_tools::DiskTools::default(),
             settings_error: None,
             timer_started: false,
             action_tx,
@@ -163,6 +168,18 @@ impl App {
     /// Publish the latest snapshot into the frame slot before a capture.
     pub fn pull_snapshot(&mut self) {
         self.snap = self.sampler.snapshot();
+    }
+
+    /// Open the Tools window for the first disk (headless capture).
+    pub fn open_disk_tools(&mut self) {
+        let snap = self.snap.clone();
+        let disk = snap.disks.iter().find(|d| {
+            tmog_core::diskstats::is_physical_candidate(&d.name)
+                && snap.disk_ids.get(&d.name).is_some_and(|i| !i.partition)
+        });
+        if let Some(d) = disk {
+            self.disk_tools.open_for(&snap, &d.name);
+        }
     }
 
     /// Active theme name (for the headless renderer).
@@ -440,6 +457,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.render_central(ui, &snap_arc, self.page);
         });
+        self.disk_tools.window(ctx);
 
         // slow tier: enrich what the table actually drew (selection first).
         // A cmdline filter or a name sort also walks the rest, because
@@ -625,6 +643,7 @@ pub fn render_page(ctx: &egui::Context, app: &mut App, page: Page) {
     egui::CentralPanel::default().show(ctx, |ui| {
         app.render_central(ui, &snap_arc, page);
     });
+    app.disk_tools.window(ctx);
 }
 
 impl App {
@@ -641,7 +660,7 @@ impl App {
             Page::Cpu => pages::cpu_ui(ui, snap, &mut self.cpu_core_panel),
             Page::Gpu => pages::gpu_ui(ui, snap),
             Page::Memory => pages::memory_ui(ui, snap),
-            Page::Disks => pages::disks_ui(ui, snap),
+            Page::Disks => pages::disks_ui(ui, snap, &mut self.disk_tools),
             Page::Network => pages::network_ui(ui, snap),
             Page::Thermals => pages::thermals_ui(ui, snap),
             Page::Processes => proc_table::processes_table_ui(ui, snap, &mut self.proc_state),

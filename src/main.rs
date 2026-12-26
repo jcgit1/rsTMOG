@@ -417,12 +417,13 @@ fn main() -> anyhow::Result<()> {
         Some("--version") => print_version(),
         Some("--self-test") => std::process::exit(self_test()),
         Some("--capture") => {
-            let page = match args.next().as_deref() {
+            let name = args.next();
+            let page = match name.as_deref() {
                 None | Some("summary") => gui::Page::Summary,
                 Some("cpu") => gui::Page::Cpu,
                 Some("gpu") => gui::Page::Gpu,
                 Some("memory") => gui::Page::Memory,
-                Some("disks") => gui::Page::Disks,
+                Some("disks" | "disk-tools") => gui::Page::Disks,
                 Some("network") => gui::Page::Network,
                 Some("thermals") => gui::Page::Thermals,
                 Some("processes") => gui::Page::Processes,
@@ -455,6 +456,9 @@ fn main() -> anyhow::Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             app.pull_snapshot();
+            if name.as_deref() == Some("disk-tools") {
+                app.open_disk_tools();
+            }
             headless::capture(&mut app, page, &out)?;
             println!("captured {page:?} -> {}", out.display());
         }
@@ -494,6 +498,10 @@ fn main() -> anyhow::Result<()> {
                     .map_err(|e| anyhow::anyhow!("smoke page {name}: {e}"))?;
                 println!("smoke {name}: ok");
             }
+            app.open_disk_tools();
+            headless::capture(&mut app, gui::Page::Disks, &outdir.join("disk-tools.png"))
+                .map_err(|e| anyhow::anyhow!("smoke disk tools: {e}"))?;
+            println!("smoke disk-tools: ok");
             let _ = std::fs::remove_dir_all(&outdir);
             println!("smoke PASSED ({} pages)", pages.len());
         }
