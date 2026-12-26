@@ -735,10 +735,18 @@ pub fn run() -> anyhow::Result<()> {
     // Single instance: one window per session. A second launch focuses the
     // running one (SIGUSR1 → its repaint loop shows/focuses the window)
     // and exits — no new process, no extra sampler thread.
-    let lock_path = crate::single::lock_path();
-    let _lock = match crate::single::acquire(&lock_path) {
-        crate::single::Acquisition::Acquired(l) => l,
-        crate::single::Acquisition::Running { holder_pid } => {
+    let lock = crate::single::lock_path().map(|p| crate::single::acquire(&p));
+    let _lock = match lock {
+        Some(crate::single::Acquisition::Acquired(l)) => Some(l),
+        None => {
+            eprintln!("rstmog: no private directory for the session lock; starting without it");
+            None
+        }
+        Some(crate::single::Acquisition::Unavailable(e)) => {
+            eprintln!("rstmog: cannot use the session lock ({e}); starting without it");
+            None
+        }
+        Some(crate::single::Acquisition::Running { holder_pid }) => {
             match holder_pid {
                 Some(pid) if crate::single::request_surface(pid) => {
                     // the running instance surfaces its window; we are done

@@ -27,25 +27,60 @@ pub enum Acquisition {
     /// Another live instance holds it. `holder_pid` is advisory (read
     /// from the lock file; may be stale) and only feeds the message.
     Running { holder_pid: Option<u32> },
+    /// The lock file cannot be used, which says nothing about another
+    /// instance: open the window without the guard.
+    Unavailable(std::io::Error),
 }
 
-/// Where the lock lives: `$XDG_RUNTIME_DIR/rstmog.lock`, falling back to
-/// `$TMPDIR/rstmog-<uid>.lock` (uid-suffixed so other users never share
-/// or pre-create our lock).
-pub fn lock_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
-        && !dir.is_empty()
-        && Path::new(&dir).is_dir()
+/// Where the lock lives: `$XDG_RUNTIME_DIR/rstmog.lock`. Without that
+/// variable, logind's `/run/user/<uid>`, else a private directory under the
+/// temporary one. None when there is no directory that only we can use: in a
+/// shared one, anyone could make the file first and lock us out.
+pub fn lock_path() -> Option<PathBuf> {
+    let uid = uid();
+    let dir = lock_dir(
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        &PathBuf::from(format!("/run/user/{uid}")),
+        &std::env::temp_dir(),
+        uid,
+    );
+    dir.map(|d| d.join("rstmog.lock"))
+}
+
+fn lock_dir(
+    session: Option<std::ffi::OsString>,
+    run_user: &Path,
+    temp: &Path,
+    uid: u32,
+) -> Option<PathBuf> {
+    if let Some(dir) = session.filter(|d| !d.is_empty()).map(PathBuf::from)
+        && dir.is_dir()
     {
-        return Path::new(&dir).join("rstmog.lock");
+        return Some(dir);
     }
-    let mut name = std::ffi::OsString::from("rstmog-");
-    // getuid via libc FFI (no libc crate; same pattern as netdev.rs)
-    name.push(uid().to_string());
-    name.push(".lock");
-    std::env::temp_dir().join(name)
+    if is_private(run_user, uid) {
+        return Some(run_user.to_path_buf());
+    }
+    let own = temp.join(format!("rstmog-{uid}"));
+    private_dir(&own, uid).then_some(own)
 }
 
+/// Make `dir` if it is missing. True when only `uid` can use it.
+fn private_dir(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::DirBuilderExt;
+    // an error here is usually "exists", and the check covers the rest
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    is_private(dir, uid)
+}
+
+fn is_private(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // not followed: a link could be pointed elsewhere after the check
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+}
+
+/// getuid via libc FFI (no libc crate; same pattern as netdev.rs)
 fn uid() -> u32 {
     unsafe extern "C" {
         fn getuid() -> u32;
@@ -59,27 +94,24 @@ fn uid() -> u32 {
 pub fn acquire(path: &Path) -> Acquisition {
     match try_acquire(path) {
         Ok(lock) => Acquisition::Acquired(lock),
-        Err(()) => Acquisition::Running {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Acquisition::Running {
             holder_pid: read_holder(path).map(|(p, _)| p),
         },
+        Err(e) => Acquisition::Unavailable(e),
     }
 }
 
-fn try_acquire(path: &Path) -> Result<LockFile, ()> {
+fn try_acquire(path: &Path) -> std::io::Result<LockFile> {
     // create with 0600: the lock file names a pid — not world content
     #[allow(unused_imports)]
     use std::os::unix::fs::OpenOptionsExt;
-    let file = match std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .mode(0o600)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(_) => return Err(()),
-    };
+        .open(path)?;
     const LOCK_EX: i32 = 2;
     const LOCK_NB: i32 = 4;
     unsafe extern "C" {
@@ -91,7 +123,7 @@ fn try_acquire(path: &Path) -> Result<LockFile, ()> {
         file.as_raw_fd()
     };
     if unsafe { flock(fd, LOCK_EX | LOCK_NB) } != 0 {
-        return Err(());
+        return Err(std::io::Error::last_os_error());
     }
     // We hold it — stamp our identity. write(2) via std::fs::File's own
     // fd (no buffered writer; std Write for File is unbuffered), so a
@@ -243,6 +275,54 @@ mod tests {
         // a recycled-pid holder does not (starttime mismatch)
         assert!(!holder_alive(pid, st.wrapping_add(1)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_fallback_directory_is_ours_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = std::env::temp_dir().join(format!("rstmog-single-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let none = tmp.join("no-run-user");
+        let ours = tmp.join(format!("rstmog-{}", uid()));
+        let mode = |m| std::fs::set_permissions(&ours, PermissionsExt::from_mode(m)).unwrap();
+
+        // the session's own directory, then logind's, then a new private one
+        let session = Some(tmp.clone().into_os_string());
+        assert_eq!(lock_dir(session, &none, &tmp, uid()), Some(tmp.clone()));
+        let run_user = tmp.join("run-user");
+        assert!(private_dir(&run_user, uid()));
+        assert_eq!(
+            lock_dir(None, &run_user, &tmp, uid()),
+            Some(run_user.clone())
+        );
+        assert_eq!(lock_dir(None, &none, &tmp, uid()), Some(ours.clone()));
+        assert_eq!(ours.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+
+        // not when others can get in, it is someone else's, or a link
+        mode(0o777);
+        assert_eq!(lock_dir(None, &none, &tmp, uid()), None);
+        mode(0o700);
+        assert!(!private_dir(&ours, uid() + 1));
+        std::fs::remove_dir(&ours).unwrap();
+        symlink(&run_user, &ours).unwrap();
+        assert_eq!(lock_dir(None, &none, &tmp, uid()), None);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn only_a_held_lock_means_already_running() {
+        let dir = std::env::temp_dir().join(format!("rstmog-single-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("rstmog.lock");
+        let first = acquire(&p);
+        assert!(matches!(first, Acquisition::Acquired(_)));
+        let me = Some(std::process::id());
+        assert!(matches!(acquire(&p), Acquisition::Running { holder_pid } if holder_pid == me));
+        // a lock file that cannot be opened is not another instance
+        let blocked = dir.join("blocked.lock");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(matches!(acquire(&blocked), Acquisition::Unavailable(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
