@@ -22,6 +22,8 @@ pub struct Settings {
     pub proc_follow: bool,
     /// Disks page: cards | rows (disks too) | hidden (graphs, no partitions)
     pub disk_partitions: String,
+    /// What the bottom bar leaves out. New items show until hidden.
+    pub status_hidden: Vec<String>,
     /// Notification choices, by hardware identity. A disk without an
     /// entry notifies.
     pub disks: BTreeMap<String, DiskNotices>,
@@ -98,6 +100,7 @@ impl Default for Settings {
             proc_tree: false,
             proc_follow: false,
             disk_partitions: "cards".into(),
+            status_hidden: Vec::new(),
             disks: BTreeMap::new(),
         }
     }
@@ -172,6 +175,7 @@ impl Settings {
         t.insert("proc_tree".into(), self.proc_tree.into());
         t.insert("proc_follow".into(), self.proc_follow.into());
         t.insert("disk_partitions".into(), self.disk_partitions.into());
+        t.insert("status_hidden".into(), self.status_hidden.into());
         let disks = toml::Value::try_from(self.disks).map_err(|e| format!("serialize: {e}"))?;
         t.insert("disks".into(), disks);
         Ok(t)

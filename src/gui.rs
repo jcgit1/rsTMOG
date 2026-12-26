@@ -9,6 +9,7 @@ pub mod mem_dump;
 pub mod pages;
 pub mod partitions;
 pub mod proc_table;
+mod status_bar;
 
 use crate::bg::SamplerHandle;
 use eframe::egui;
@@ -400,86 +401,13 @@ impl eframe::App for App {
             self.show_settings = open;
         }
 
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(up) = snap.uptime_s {
-                    ui.label(format!("up {}", tmog_core::sysinfo::format_uptime(up)));
-                }
-                ui.separator();
-                if let Some(l) = snap.load {
-                    let threads = match snap.per_core.len() {
-                        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-                        n => n,
-                    };
-                    load_meter::load_ui(ui, &l, threads);
-                }
-                ui.separator();
-                ui.label(format!("{} procs", snap.procs.len()));
-                let gpus = if !snap.gpus.is_empty() {
-                    snap.gpus.as_slice()
-                } else if let Some(g) = &snap.gpu {
-                    std::slice::from_ref(g)
-                } else {
-                    &[]
-                };
-                let discrete = gpus
-                    .iter()
-                    .filter(|g| g.kind == tmog_core::gpu::GpuKind::Discrete)
-                    .count();
-                let integrated = gpus
-                    .iter()
-                    .filter(|g| g.kind == tmog_core::gpu::GpuKind::Integrated)
-                    .count();
-                for g in gpus {
-                    let mut tag = match g.kind {
-                        tmog_core::gpu::GpuKind::Integrated => "iGPU".to_string(),
-                        _ => "GPU".to_string(),
-                    };
-                    let same = match g.kind {
-                        tmog_core::gpu::GpuKind::Integrated => integrated,
-                        tmog_core::gpu::GpuKind::Discrete => discrete,
-                        tmog_core::gpu::GpuKind::Other => gpus.len(),
-                    };
-                    if same > 1 {
-                        tag.push_str(&g.index.to_string());
-                    }
-                    let pct = match g.busy_percent {
-                        Some(v) => format!("{:.0}%", v.round()),
-                        None => "-".into(),
-                    };
-                    ui.separator();
-                    ui.label(format!("{tag} {pct}"));
-                }
-                if let Some(t) = &snap.cpu_temp {
-                    ui.separator();
-                    ui.label(format!("{:.0}°C {}", t.value, t.label));
-                }
-                // action-result toast (end task / kill / priority), fades
-                // out after a few seconds
-                let toast_alive = self
-                    .toast
-                    .as_ref()
-                    .is_some_and(|(_, until)| until > &std::time::Instant::now());
-                if !toast_alive {
-                    self.toast = None;
-                } else if let Some((msg, _)) = &self.toast {
-                    ui.separator();
-                    ui.colored_label(
-                        if msg.contains("failed") {
-                            egui::Color32::from_rgb(235, 90, 90)
-                        } else {
-                            egui::Color32::from_rgb(120, 220, 140)
-                        },
-                        msg,
-                    );
-                }
-                // build version pinned to the right edge (what the friend
-                // asks about when a bug report comes in)
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(format!("v{}", env!("CARGO_PKG_VERSION")));
-                });
-            });
-        });
+        let hidden = &mut self.settings.status_hidden;
+        if status_bar::show(ctx, snap, hidden, &mut self.toast)
+            && let Err(e) = tmog_core::settings::save(&self.settings_path, &self.settings)
+        {
+            self.toast = Some((format!("settings save failed: {e}"), Self::toast_deadline()));
+            self.settings_error = Some(e);
+        }
 
         let snap = self.sampler.snapshot();
         self.snap = snap;
@@ -984,6 +912,106 @@ mod menu_tests {
             let saved = tmog_core::settings::load(&app.settings_path).unwrap();
             assert_eq!(saved.disk_partitions, value);
         }
+    }
+
+    /// The bottom bar with one GPU of each kind, on any machine.
+    fn status_app(name: &str) -> App {
+        use tmog_core::gpu::{GpuInfo, GpuKind};
+        let mut app = App::new_for_capture(50);
+        app.settings_path.set_file_name(format!("{name}.toml"));
+        let gpu = |kind, busy, temp_c| GpuInfo {
+            id: format!("{kind:?}"),
+            kind,
+            busy_percent: busy,
+            temp_c,
+            ..Default::default()
+        };
+        let snap = crate::sampler::Snapshot {
+            cpu_temp: Some(tmog_core::hwmon::Reading {
+                chip: "k10temp".into(),
+                label: "Tctl".into(),
+                kind: tmog_core::hwmon::SensorKind::Temp,
+                value: 61.4,
+            }),
+            gpus: vec![
+                gpu(GpuKind::Discrete, Some(12.0), Some(62.0)),
+                gpu(GpuKind::Integrated, Some(3.0), None),
+            ],
+            ..Default::default()
+        };
+        app.sampler = SamplerHandle::fixed(snap);
+        app.inode_watch = inode_watch::InodeWatch::off();
+        app
+    }
+
+    #[test]
+    fn status_bar_shows_temperatures_after_the_names() {
+        let mut app = status_app("status-text");
+        let seen = whole_frame(&egui::Context::default(), &mut app, vec![]);
+        // a GPU without a sensor keeps only its load
+        for want in ["GPU 12% 62°C", "iGPU 3%", "CPU (Tctl) 61°C"] {
+            assert!(find(&seen, want).is_some(), "{want}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn right_clicking_the_status_bar_hides_and_shows_each_item() {
+        let mut app = status_app("status-menu");
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, pos, button| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            };
+            whole_frame(&ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            whole_frame(&ctx, app, vec![press(true)]);
+            whole_frame(&ctx, app, vec![press(false)]);
+            // a new menu is measured first and placed after that
+            whole_frame(&ctx, app, vec![]);
+            whole_frame(&ctx, app, vec![])
+        };
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let items = [
+            ("Processes", "0 procs"),
+            ("GPU", "GPU 12% 62°C"),
+            ("iGPU", "iGPU 3%"),
+            ("CPU temperature", "CPU (Tctl) 61°C"),
+            ("Version", &version),
+        ];
+        whole_frame(&ctx, &mut app, vec![]);
+        let seen = whole_frame(&ctx, &mut app, vec![]);
+        // on an item's text, not only on the empty part
+        let bar = find(&seen, "iGPU 3%").unwrap().center();
+        // the nav list has some of the same words, further up and left
+        let entry = |seen: &Texts, name: &str| {
+            let menu = find(seen, "Show in this bar").expect("menu open").min;
+            let mut in_menu = seen
+                .iter()
+                .filter(|(_, r)| r.min.x >= menu.x && r.min.y > menu.y);
+            in_menu.find(|(t, _)| t == name).expect(name).1.center()
+        };
+        let mut seen = click(&mut app, bar, egui::PointerButton::Secondary);
+        // all off in one visit, then all on again
+        for on in [false, true] {
+            for (name, text) in items {
+                assert_eq!(find(&seen, text).is_some(), !on, "{text}");
+                let at = entry(&seen, name);
+                seen = click(&mut app, at, egui::PointerButton::Primary);
+                assert_eq!(find(&seen, text).is_some(), on, "{text}");
+                let saved = tmog_core::settings::load(&app.settings_path).unwrap();
+                assert_eq!(saved.status_hidden, app.settings.status_hidden);
+            }
+            if !on {
+                // an empty bar can still be clicked to get things back
+                let away = egui::pos2(900.0, 100.0);
+                seen = click(&mut app, away, egui::PointerButton::Primary);
+                assert!(find(&seen, "Show in this bar").is_none());
+                seen = click(&mut app, bar, egui::PointerButton::Secondary);
+            }
+        }
+        assert!(app.settings.status_hidden.is_empty());
     }
 
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
