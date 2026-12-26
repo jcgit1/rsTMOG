@@ -168,34 +168,23 @@ pub fn request_surface(pid: u32) -> bool {
 /// Install the SIGUSR1 handler. SA_RESTART so signals arriving during the
 /// sampler's /proc reads don't turn into EINTR churn (the repaint loop
 /// polls `surface_requested` anyway). Async-signal-safe handler: one
-/// relaxed atomic store.
+/// atomic store.
 pub fn install_surface_handler() {
     extern "C" fn on_usr1(_sig: i32) {
         FLAG.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    // must stay referenced for the process lifetime — the kernel keeps
-    // the fn pointer, and we hand its address across FFI
-    #[repr(C)]
-    struct Sigaction {
-        handler: usize,
-        flags: u32,
-        restorer: usize,
-        mask: [u64; 16],
+    // libc's struct rather than one written here: its field order differs
+    // between C libraries and from the kernel's own
+    // SAFETY: all zeroes is a valid sigaction (no flags, empty mask), and
+    // the handler only stores to an atomic
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = on_usr1 as extern "C" fn(i32) as usize;
+        act.sa_flags = libc::SA_RESTART;
+        // failure just means a second launch cannot focus us (it still
+        // exits quietly), so don't abort startup
+        libc::sigaction(libc::SIGUSR1, &act, std::ptr::null_mut());
     }
-    unsafe extern "C" {
-        fn sigaction(signum: i32, act: *const Sigaction, old: *mut Sigaction) -> i32;
-    }
-    const SIGUSR1: i32 = 10;
-    const SA_RESTART: u32 = 0x1000_0000;
-    let act = Sigaction {
-        handler: (on_usr1 as extern "C" fn(i32)) as usize,
-        flags: SA_RESTART,
-        restorer: 0,
-        mask: [0; 16],
-    };
-    // failure just means a second launch cannot focus us (it still exits
-    // quietly), so don't abort startup
-    let _ = unsafe { sigaction(SIGUSR1, &act, std::ptr::null_mut()) };
 }
 
 static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -262,6 +251,21 @@ mod tests {
         let rest = &raw[raw.rfind(')').unwrap() + 1..];
         let direct: u64 = rest.split_whitespace().nth(19).unwrap().parse().unwrap();
         assert_eq!(self_starttime(), direct);
+    }
+
+    #[test]
+    fn surface_handler_restarts_calls_and_blocks_no_signals() {
+        install_surface_handler();
+        // what the system actually has, not what we meant to pass
+        let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::sigaction(libc::SIGUSR1, std::ptr::null(), &mut now) };
+        assert_eq!(r, 0);
+        assert!(now.sa_sigaction != libc::SIG_DFL && now.sa_sigaction != libc::SIG_IGN);
+        let blocked: Vec<i32> = (1..=64)
+            .filter(|s| unsafe { libc::sigismember(&now.sa_mask, *s) } == 1)
+            .collect();
+        let restart = now.sa_flags & libc::SA_RESTART != 0;
+        assert_eq!((restart, blocked), (true, vec![]));
     }
 
     #[test]
