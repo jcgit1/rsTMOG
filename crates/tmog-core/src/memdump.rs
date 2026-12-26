@@ -133,6 +133,13 @@ pub fn create(
     if !dir.is_absolute() {
         return Err(failed("The folder must be a full path, starting with /."));
     }
+    // callers use file_name(), which cannot make these; a path here would
+    // put the dump outside the folder
+    let mut parts = Path::new(file).components();
+    let plain = matches!(parts.next(), Some(std::path::Component::Normal(n)) if n == file);
+    if !plain || parts.next().is_some() {
+        return Err(failed("The file name must not contain a folder."));
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -326,6 +333,25 @@ mod tests {
             "tmux__server_.._x-7-20261226T151200Z.core"
         );
         assert_eq!(file_name("..", 7, 0), "process-7-19700101T000000Z.core");
+    }
+
+    #[test]
+    fn a_dump_stays_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("rstmog-dumpdir-{}", std::process::id()));
+        let nobody = ProcRef {
+            pid: 0,
+            starttime: 0,
+        };
+        let stop = AtomicBool::new(true);
+        for bad in ["", ".", "..", "/etc/x", "../x", "a/b", "a/", "./a"] {
+            let e = create(nobody, None, &dir, bad, &stop, &|_, _| ()).unwrap_err();
+            assert_eq!(
+                e,
+                failed("The file name must not contain a folder."),
+                "{bad}"
+            );
+        }
+        assert!(!dir.exists(), "refused before anything is created");
     }
 
     #[test]

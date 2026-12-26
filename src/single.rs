@@ -24,9 +24,9 @@ pub struct LockFile(std::fs::File);
 pub enum Acquisition {
     /// We hold the lock; keep the value alive for the process lifetime.
     Acquired(LockFile),
-    /// Another live instance holds it. `holder_pid` is advisory (read
+    /// Another live instance holds it. `holder` (pid, start time) is advisory (read
     /// from the lock file; may be stale) and only feeds the message.
-    Running { holder_pid: Option<u32> },
+    Running { holder: Option<(u32, u64)> },
     /// The lock file cannot be used, which says nothing about another
     /// instance: open the window without the guard.
     Unavailable(std::io::Error),
@@ -85,6 +85,7 @@ fn uid() -> u32 {
     unsafe extern "C" {
         fn getuid() -> u32;
     }
+    // SAFETY: no arguments, cannot fail.
     unsafe { getuid() }
 }
 
@@ -95,7 +96,7 @@ pub fn acquire(path: &Path) -> Acquisition {
     match try_acquire(path) {
         Ok(lock) => Acquisition::Acquired(lock),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Acquisition::Running {
-            holder_pid: read_holder(path).map(|(p, _)| p),
+            holder: read_holder(path),
         },
         Err(e) => Acquisition::Unavailable(e),
     }
@@ -122,6 +123,7 @@ fn try_acquire(path: &Path) -> std::io::Result<LockFile> {
         use std::os::unix::io::AsRawFd;
         file.as_raw_fd()
     };
+    // SAFETY: `file` is open for the whole call; no memory is passed.
     if unsafe { flock(fd, LOCK_EX | LOCK_NB) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -160,7 +162,8 @@ fn self_starttime() -> u64 {
 }
 
 fn field22_of(pid: u32) -> u64 {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let path = format!("/proc/{pid}/stat");
+    let text = tmog_core::fs::read_to_string(Path::new(&path)).unwrap_or_default();
     // comm (field 2) can contain spaces and parens: skip past the last ')'
     let rest = match text.rfind(')') {
         Some(i) => &text[i + 1..],
@@ -187,20 +190,23 @@ pub fn holder_alive(pid: u32, starttime: u64) -> bool {
 }
 
 /// Ask the running instance to surface its window. SIGUSR1 is our
-/// private ping (the GUI installs the handler); EPERM/ESRCH are
-/// non-fatal — the caller then just reports that an instance is running.
-pub fn request_surface(pid: u32) -> bool {
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    const SIGUSR1: i32 = 10;
-    pid <= i32::MAX as u32 && unsafe { kill(pid as i32, SIGUSR1) } == 0
+/// private ping (the GUI installs the handler), but it ends any program
+/// that does not expect it, so it goes only to the exact process that
+/// signed the lock: the file still names the previous holder until a new
+/// one has signed. False is non-fatal; the caller then just reports that an
+/// instance is running.
+pub fn request_surface(pid: u32, starttime: u64) -> bool {
+    let holder = tmog_core::actions::ProcRef { pid, starttime };
+    tmog_core::actions::signal_ref(holder, libc::SIGUSR1).ok
 }
 
 /// Install the SIGUSR1 handler. SA_RESTART so signals arriving during the
 /// sampler's /proc reads don't turn into EINTR churn (the repaint loop
 /// polls `surface_requested` anyway). Async-signal-safe handler: one
 /// atomic store.
+///
+/// Call before [`acquire`]: until there is a handler the signal ends the
+/// process, and another launch may send it as soon as the lock is held.
 pub fn install_surface_handler() {
     extern "C" fn on_usr1(_sig: i32) {
         FLAG.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -316,8 +322,8 @@ mod tests {
         let p = dir.join("rstmog.lock");
         let first = acquire(&p);
         assert!(matches!(first, Acquisition::Acquired(_)));
-        let me = Some(std::process::id());
-        assert!(matches!(acquire(&p), Acquisition::Running { holder_pid } if holder_pid == me));
+        let me = Some((std::process::id(), self_starttime()));
+        assert!(matches!(acquire(&p), Acquisition::Running { holder } if holder == me));
         // a lock file that cannot be opened is not another instance
         let blocked = dir.join("blocked.lock");
         std::fs::create_dir(&blocked).unwrap();
@@ -331,6 +337,22 @@ mod tests {
         let rest = &raw[raw.rfind(')').unwrap() + 1..];
         let direct: u64 = rest.split_whitespace().nth(19).unwrap().parse().unwrap();
         assert_eq!(self_starttime(), direct);
+    }
+
+    #[test]
+    fn only_the_process_that_signed_the_lock_is_signalled() {
+        // a bystander with the default action, which is to die
+        let mut c = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let born = field22_of(c.id());
+        assert!(!request_surface(c.id(), born + 1));
+        assert!(!request_surface(c.id(), 0));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(c.try_wait().unwrap().is_none(), "bystander was signalled");
+        assert!(request_surface(c.id(), born));
+        assert!(!c.wait().unwrap().success());
     }
 
     #[test]

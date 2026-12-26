@@ -124,7 +124,10 @@ fn spoofs_table_text(c: char) -> bool {
 /// Drop spoofing characters. A name that was only those becomes `?`, so
 /// the cell is not blank.
 fn visible_name(s: &str) -> String {
-    let cleaned: String = s.chars().filter(|c| !spoofs_table_text(*c)).collect();
+    // argv[0] can run to megabytes, all of which would be laid out
+    const MAX: usize = 256;
+    let shown = s.chars().filter(|c| !spoofs_table_text(*c));
+    let cleaned: String = shown.take(MAX).collect();
     if cleaned.is_empty() {
         "?".into()
     } else {
@@ -617,6 +620,8 @@ mod tests {
         // Letters with an inherent RTL direction are part of the name.
         p.cmdline = vec!["/usr/bin/محرر".into()];
         assert_eq!(p.display_name(), "محرر");
+        p.cmdline = vec!["x".repeat(100_000)];
+        assert_eq!(p.display_name().len(), 256);
     }
 
     #[test]

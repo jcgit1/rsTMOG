@@ -83,6 +83,7 @@ mod platform {
     impl Drop for Pinned {
         fn drop(&mut self) {
             if let Some(fd) = self.fd {
+                // SAFETY: we own this descriptor and close it only here.
                 unsafe {
                     close(fd);
                 }
@@ -96,7 +97,8 @@ mod platform {
 
     /// Start time (stat field 22) and state of the process at `pid`.
     fn read_stat(pid: i32) -> Option<(u64, char)> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let path = format!("/proc/{pid}/stat");
+        let text = crate::fs::read_to_string(std::path::Path::new(&path)).ok()?;
         crate::process::parse_stat(&text)
             .ok()
             .map(|p| (p.starttime, p.state))
@@ -127,6 +129,7 @@ mod platform {
                     _ => Err(ESRCH),
                 };
             }
+            // SAFETY: two integers, no memory.
             let fd = match unsafe { syscall(SYS_PIDFD_OPEN, pid as i64, 0i64) } {
                 r if r >= 0 => Some(r as i32),
                 // ENOSYS: kernel < 5.3. EPERM: pidfd_open never returns it
@@ -156,6 +159,8 @@ mod platform {
 
         pub(super) fn signal(&self, sig: i32) -> ActionResult {
             let r = match self.fd {
+                // SAFETY: `fd` is open while self lives; a null siginfo is
+                // allowed and means "as kill(2) would send".
                 Some(fd) => unsafe {
                     syscall(
                         SYS_PIDFD_SEND_SIGNAL,
@@ -170,6 +175,7 @@ mod platform {
                     if read_starttime(self.pid) != Some(self.starttime) {
                         return ActionResult::err(ESRCH);
                     }
+                    // SAFETY: integers only.
                     unsafe { kill(self.pid, sig) as i64 }
                 }
             };
@@ -190,6 +196,7 @@ mod platform {
                     revents: 0,
                 };
                 let ms = d.as_millis().min(i32::MAX as u128) as i32;
+                // SAFETY: one live pollfd, and the count says one.
                 return unsafe { poll(&mut p, 1, ms) } > 0;
             }
             let deadline = Instant::now() + d;
@@ -214,10 +221,12 @@ mod platform {
     }
 
     pub(super) fn last_errno() -> i32 {
+        // SAFETY: always a valid pointer to this thread's errno.
         unsafe { *__errno_location() }
     }
 
     pub(super) fn errno_reset() {
+        // SAFETY: as in last_errno.
         unsafe {
             *__errno_location() = 0;
         }
@@ -233,6 +242,7 @@ mod platform {
     }
 
     fn renice_one(tid: i32, nice: i32) -> Result<(), i32> {
+        // SAFETY: integers only.
         match unsafe { setpriority(PRIO_PROCESS, tid as u32, nice) } {
             0 => Ok(()),
             _ => Err(last_errno()),
@@ -465,6 +475,7 @@ fn process_alive(pid: i32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
+        // SAFETY: integers only; signal 0 sends nothing.
         unsafe { kill(pid, 0) == 0 }
     }
     #[cfg(target_os = "windows")]
@@ -491,6 +502,7 @@ pub fn send_signal(pid: i32, sig: i32) -> ActionResult {
     if pid <= 0 {
         return ActionResult::err(22); // EINVAL
     }
+    // SAFETY: integers only.
     let r = unsafe { kill(pid, sig) };
     if r == 0 {
         ActionResult::ok()
@@ -541,7 +553,8 @@ pub fn end_task_ref(r: ProcRef, grace: Duration) -> ActionResult {
 }
 
 #[cfg(target_os = "linux")]
-fn signal_ref(r: ProcRef, sig: i32) -> ActionResult {
+/// Send `sig` to the exact process in `r`.
+pub fn signal_ref(r: ProcRef, sig: i32) -> ActionResult {
     match pin(r) {
         Ok(p) => p.signal(sig),
         Err(e) => e,
@@ -658,6 +671,7 @@ pub fn get_nice(pid: i32) -> Result<i32, i32> {
     }
     #[cfg(target_os = "linux")]
     {
+        // SAFETY: integers only.
         unsafe {
             errno_reset();
             let v = getpriority(PRIO_PROCESS, pid as u32);
@@ -874,6 +888,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(end_task_ref(child_ref(&c), Duration::from_millis(300)).ok);
         assert!(!c.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_process_with_a_name_that_is_not_text_can_be_ended() {
+        use std::os::unix::ffi::OsStrExt;
+        // the kernel names a process after the file it was started from
+        let dir = std::env::temp_dir().join(format!("rstmog-oddname-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(std::ffi::OsStr::from_bytes(b"bad\xff\xfename"));
+        std::os::unix::fs::symlink("/bin/sh", &exe).unwrap();
+        let mut c = std::process::Command::new(&exe)
+            .args(["-c", "read x"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let stat = std::path::PathBuf::from(format!("/proc/{}/stat", c.id()));
+        assert!(std::fs::read_to_string(&stat).is_err(), "name is not text");
+        let p = crate::process::parse_stat(&crate::fs::read_to_string(&stat).unwrap()).unwrap();
+        assert_eq!(p.comm, "bad\u{fffd}\u{fffd}name");
+        let r = force_kill_ref(ProcRef {
+            pid: p.pid,
+            starttime: p.starttime,
+        });
+        let _ = c.kill();
+        c.wait().unwrap();
+        assert!(r.ok, "{r:?}");
     }
 
     #[test]

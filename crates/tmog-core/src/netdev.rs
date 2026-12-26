@@ -219,6 +219,9 @@ fn nl_dump(msg_type: u16, payload: &[u8]) -> Option<Vec<u8>> {
     m.extend_from_slice(&1u32.to_le_bytes());
     m.extend_from_slice(&0u32.to_le_bytes());
     m.extend_from_slice(payload);
+    // SAFETY: `addr` and `tv` match the C structs and are passed with their
+    // own sizes; the kernel reads at most `m.len()` and writes at most
+    // `buf.len()` bytes of live buffers; every return closes `fd` once.
     unsafe {
         let fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
         if fd < 0 {
