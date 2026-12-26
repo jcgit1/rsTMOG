@@ -170,8 +170,9 @@ rstmog --version
 
 ## Disk tools
 
-Partitions appear under their disk as cards. With many drives, choose single
-lines or hide them under Settings, Disks.
+Each disk has a graph, with its partitions below as cards. With many drives,
+choose single lines under Settings, Disks: every disk and partition then takes
+one line. "Graphs only" leaves the partitions out.
 
 On the Disks page, the circled "i" on a disk's line shows its capacity and,
 for each filesystem, the free space and what is left for new files: inodes

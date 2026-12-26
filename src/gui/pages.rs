@@ -987,9 +987,22 @@ pub fn disks_ui(
     let is_partition = |d: &tmog_core::diskstats::DiskCounters| {
         s.disk_ids.get(&d.name).is_some_and(|i| i.partition)
     };
-    for (i, d) in shown.iter().enumerate() {
-        // drawn with the disk listed above it
-        if is_partition(d) {
+    // each disk with the partitions listed after it, in name order: the
+    // kernel lists disks in the order they answered at boot
+    let mut groups: Vec<(&tmog_core::diskstats::DiskCounters, Vec<_>)> = Vec::new();
+    for d in shown {
+        match groups.last_mut() {
+            Some((_, parts)) if is_partition(d) => parts.push(d),
+            _ if is_partition(d) => {}
+            _ => groups.push((d, Vec::new())),
+        }
+    }
+    groups.sort_by_key(|(d, _)| (d.name.len(), &d.name));
+    for (d, parts) in groups {
+        if layout == "rows" {
+            ui.add_space(4.0);
+            partitions.disk_row(ui, s, d, tools, width);
+            partitions.ui(ui, s, &parts, layout, width);
             continue;
         }
         let id = s
@@ -1031,21 +1044,16 @@ pub fn disks_ui(
         if let Some((_, rh, wh)) = s.hist_disk.iter().find(|e| e.0 == d.name) {
             let m = rate_model2(
                 "read",
-                egui::Color32::from_rgb(80, 200, 120),
+                super::partitions::READ,
                 rh,
                 "write",
-                egui::Color32::from_rgb(230, 170, 60),
+                super::partitions::WRITE,
                 wh,
             );
             super::graph::graph_ui(ui, &m, 70.0);
             // the axis' bottom label hangs below the frame
             ui.add_space(8.0);
         }
-        let parts: Vec<_> = shown[i + 1..]
-            .iter()
-            .copied()
-            .take_while(|d| is_partition(d))
-            .collect();
         partitions.ui(ui, s, &parts, layout, width);
     }
 }

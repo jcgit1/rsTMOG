@@ -5,6 +5,7 @@
 //! tray/icons and CLI entry points.
 
 mod bg;
+mod display;
 mod gui;
 mod headless;
 pub mod icons;
