@@ -966,7 +966,7 @@ fn memory_stall_ui(
     );
 }
 
-pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot) {
+pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot, tools: &mut super::disk_tools::DiskTools) {
     ui.heading("Disks");
     // Per-disk sections in plain vertical layout (NOT a Grid): a graph
     // inside a grid cell only gets the column's natural width, which is
@@ -1025,6 +1025,8 @@ pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     None => "busy -".into(),
                 }
             ));
+            tools.info_button(ui, &d.name);
+            tools.button(ui, s, &d.name);
         });
         if let Some((_, rh, wh)) = s.hist_disk.iter().find(|e| e.0 == d.name) {
             let m = rate_model2(

@@ -49,3 +49,15 @@ is not left in `.git/config`, so dependency build scripts can't write to
 the repo. A separate publish job, which runs no project code, attaches the
 files and never replaces existing assets. Actions are pinned to commit
 SHAs.
+
+## Disk tools and administrator rights
+
+The app itself never runs as root. The disk checks that need it start
+`pkexec /bin/sh -s`, so polkit asks for the password each time and nothing
+is remembered. The script (`crates/tmog-core/src/disktools/run.rs`) is a
+constant sent over stdin, not a file someone could swap. The device and
+mount point are positional arguments and are never pasted into it. It sets
+its own `PATH` and calls only report-only tool modes;
+`tests/disktools_images.rs` checks that the images are byte-identical
+afterwards. Closing the pipe stops the running tool, so cancelling a check or
+quitting the app leaves nothing running as root.

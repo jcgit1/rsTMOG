@@ -9,6 +9,8 @@ pub mod actions;
 pub mod cpu;
 pub mod cpuinfo;
 pub mod diskstats;
+#[cfg(target_os = "linux")]
+pub mod disktools;
 pub mod fs;
 pub mod gpu;
 pub mod hwmon;
