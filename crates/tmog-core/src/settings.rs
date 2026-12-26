@@ -20,7 +20,7 @@ pub struct Settings {
     pub proc_sort_desc: bool,
     pub proc_tree: bool,
     pub proc_follow: bool,
-    /// partitions on the Disks page: cards|rows|hidden
+    /// Disks page: cards | rows (disks too) | hidden (graphs, no partitions)
     pub disk_partitions: String,
     /// Notification choices, by hardware identity. A disk without an
     /// entry notifies.

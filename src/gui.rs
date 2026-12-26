@@ -35,6 +35,8 @@ pub struct App {
     snap: Arc<crate::sampler::Snapshot>,
     page: Page,
     settings: Settings,
+    /// where settings are saved; tests must not write the user's own
+    settings_path: std::path::PathBuf,
     proc_state: proc_table::ProcTableState,
     /// text to place on the clipboard next update (Copy command line)
     clipboard_text: Option<String>,
@@ -82,6 +84,7 @@ impl App {
             snap,
             page: Page::Summary,
             settings: settings.clone(),
+            settings_path: tmog_core::settings::default_path(),
             proc_state: proc_table::ProcTableState::from_settings(&settings),
             clipboard_text: None,
             persisted: false,
@@ -132,10 +135,7 @@ impl App {
                 crate::icons::TrayEvent::SetRefresh(ms) => {
                     self.sampler.set_refresh_ms(ms);
                     self.settings.refresh_ms = ms;
-                    if let Err(e) = tmog_core::settings::save(
-                        &tmog_core::settings::default_path(),
-                        &self.settings,
-                    ) {
+                    if let Err(e) = tmog_core::settings::save(&self.settings_path, &self.settings) {
                         eprintln!("settings save: {e}");
                     }
                     tray.set_refresh(ms);
@@ -157,6 +157,9 @@ impl App {
             page: Page::Summary,
             proc_state: proc_table::ProcTableState::from_settings(&settings),
             settings,
+            settings_path: std::env::temp_dir()
+                .join(format!("rstmog-capture-{}", std::process::id()))
+                .join("config.toml"),
             clipboard_text: None,
             persisted: false,
             applied_theme: None,
@@ -382,10 +385,7 @@ impl eframe::App for App {
                         persist_now = true;
                     }
                     if persist_now {
-                        match tmog_core::settings::save(
-                            &tmog_core::settings::default_path(),
-                            &self.settings,
-                        ) {
+                        match tmog_core::settings::save(&self.settings_path, &self.settings) {
                             Ok(()) => self.settings_error = None,
                             Err(e) => self.settings_error = Some(e.to_string()),
                         }
@@ -492,8 +492,7 @@ impl eframe::App for App {
         self.inode_watch.poll(ctx);
         let now = inode_watch::unix_now();
         if self.inode_watch.modal(ctx, &mut self.settings, now)
-            && let Err(e) =
-                tmog_core::settings::save(&tmog_core::settings::default_path(), &self.settings)
+            && let Err(e) = tmog_core::settings::save(&self.settings_path, &self.settings)
         {
             self.toast = Some((format!("settings save failed: {e}"), Self::toast_deadline()));
             self.settings_error = Some(e);
@@ -550,9 +549,7 @@ impl eframe::App for App {
         // persist table prefs (sort/tree/follow) when the window closes
         if ctx.input(|i| i.viewport().close_requested()) && !self.persisted {
             self.proc_state.persist_into(&mut self.settings);
-            if let Err(e) =
-                tmog_core::settings::save(&tmog_core::settings::default_path(), &self.settings)
-            {
+            if let Err(e) = tmog_core::settings::save(&self.settings_path, &self.settings) {
                 eprintln!("settings save: {e}");
             }
             self.persisted = true;
@@ -734,6 +731,7 @@ impl App {
 }
 
 pub fn run() -> anyhow::Result<()> {
+    crate::display::prepare()?;
     // Single instance: one window per session. A second launch focuses the
     // running one (SIGUSR1 → its repaint loop shows/focuses the window)
     // and exits — no new process, no extra sampler thread.
@@ -807,7 +805,10 @@ mod menu_tests {
             events,
             ..Default::default()
         };
-        let out = ctx.run(raw, |ctx| render_page(ctx, app, Page::Processes));
+        texts(ctx.run(raw, |ctx| render_page(ctx, app, Page::Processes)))
+    }
+
+    fn texts(out: egui::FullOutput) -> Texts {
         fn walk(s: &egui::epaint::Shape, out: &mut Texts) {
             match s {
                 egui::epaint::Shape::Text(t) => {
@@ -897,6 +898,72 @@ mod menu_tests {
             app.proc_state.pending_action,
             Some(proc_table::ProcAction::EndTask(want))
         );
+    }
+
+    /// Whole window: Settings open over the Disks page, one frame.
+    fn whole_frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Texts {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut window = eframe::Frame::_new_kittest();
+        texts(ctx.run(raw, |ctx| eframe::App::update(app, ctx, &mut window)))
+    }
+
+    #[test]
+    fn choosing_a_partition_layout_changes_the_page_and_is_saved() {
+        let mut app = App::new_for_capture(50);
+        app.page = Page::Disks;
+        app.show_settings = true;
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            seen = whole_frame(&ctx, &mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        for (label, value) in [
+            ("Single lines", "rows"),
+            ("Graphs only", "hidden"),
+            ("Cards", "cards"),
+        ] {
+            let at = find(&seen, label).expect(label).center();
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+                vec![],
+            ] {
+                seen = whole_frame(&ctx, &mut app, events);
+            }
+            assert_eq!(app.settings.disk_partitions, value);
+            // the page itself differs, not only the setting
+            let partition = seen
+                .iter()
+                .any(|(t, _)| t.starts_with("read ") && t.contains(" · "));
+            let disk = seen
+                .iter()
+                .any(|(t, _)| t.starts_with("read ") && t.contains("  written "));
+            assert_eq!(
+                (partition, disk),
+                (value == "cards", value != "rows"),
+                "{value}"
+            );
+            let saved = tmog_core::settings::load(&app.settings_path).unwrap();
+            assert_eq!(saved.disk_partitions, value);
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
     }
 
     #[test]
