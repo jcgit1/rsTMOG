@@ -483,11 +483,12 @@ impl eframe::App for App {
         }
 
         // slow tier: enrich what the table actually drew (selection first).
-        // A cmdline filter or a name sort also walks the rest, because
+        // A cmdline filter or a name or command sort also walks the rest, because
         // those rows cannot match until cmdline has been read.
         if self.page == Page::Processes {
+            use tmog_core::process_table::SortKey;
             let widen: Vec<u32> = if !self.proc_state.filter.is_empty()
-                || self.proc_state.sort == tmog_core::process_table::SortKey::Name
+                || matches!(self.proc_state.sort, SortKey::Name | SortKey::Command)
             {
                 snap_arc.procs.iter().map(|r| r.proc.pid).collect()
             } else {
@@ -899,6 +900,35 @@ mod menu_tests {
             app.proc_state.pending_action,
             Some(proc_table::ProcAction::ForceKill(_))
         ));
+    }
+
+    /// `RSTMOG_SHOTS=dir cargo test shots -- --ignored`: the Processes page
+    /// at several window sizes.
+    #[test]
+    #[ignore]
+    fn process_shots() {
+        let dir = std::env::var("RSTMOG_SHOTS").expect("RSTMOG_SHOTS");
+        let mut app = App::new_for_capture(50);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for (theme, w, h, tree) in [
+            ("dark", 1800, 900, false),
+            ("light", 1000, 500, true),
+            ("dark", 560, 400, false),
+            ("dark", 380, 300, false),
+        ] {
+            app.proc_state.tree = tree;
+            let out = std::path::Path::new(&dir).join(format!("proc-{w}.png"));
+            // the first draw tells the sampler which rows are on screen
+            for _ in 0..2 {
+                app.pull_snapshot();
+                crate::headless::render_sized(theme_visuals(theme), (w, h), &out, |ctx| {
+                    render_page(ctx, &mut app, Page::Processes)
+                })
+                .unwrap();
+                app.sampler.request_detail(&app.proc_state.on_screen);
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+        }
     }
 
     #[test]

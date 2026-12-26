@@ -325,6 +325,12 @@ across ~700 pids — the process walk (4 files × pid) dominates. Decisions:
 - [x] Summary: GPU row now shows power draw and limit (W)
 - [x] CI: fmt/clippy/tests/self-test/smoke/deny — PASSED (110 tests)
 
+## TODO
+
+- [ ] Configurable tables (user request, 2026-12-26): on every page that has
+      a table of information, let the user choose the columns (add/remove)
+      and resize all of them.
+
 ## Deliberate non-goals (v1)
 
 macOS; Services/Users pages (no libsystemd/D-Bus); internet benchmark;

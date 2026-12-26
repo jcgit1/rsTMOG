@@ -63,8 +63,17 @@ impl Proc {
         if let Some(exe) = self.cmdline.first()
             && !exe.is_empty()
         {
-            let base = exe.rsplit('/').next().unwrap_or(exe);
-            return visible_name(base);
+            // Chromium apps join their whole command line into argv[0].
+            // The path ends at the first space when what precedes it is
+            // the program the kernel names (paths can hold spaces too).
+            let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+            let exe = match (exe.split_once(' '), exe.split_once(" -")) {
+                _ if self.cmdline.len() > 1 => exe,
+                (Some((p, _)), _) if p.contains('/') && base(p).starts_with(&self.comm) => p,
+                (_, Some((p, _))) => p,
+                _ => exe,
+            };
+            return visible_name(&base(exe));
         }
         let comm = visible_name(&self.comm);
         if self.kthread {
@@ -72,6 +81,25 @@ impl Proc {
         } else {
             comm
         }
+    }
+
+    /// The command line on one line, cleaned like [`Self::display_name`].
+    /// None when there is none: a kernel thread, an exited process, or one
+    /// the slow tier has not read yet. Cut at `max` characters; some run
+    /// to megabytes.
+    pub fn display_command(&self, max: usize) -> Option<String> {
+        if self.cmdline.is_empty() {
+            return None;
+        }
+        let chars = self
+            .cmdline
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| (i > 0).then_some(' ').into_iter().chain(a.chars()))
+            // a newline or tab inside an argument still separates words
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|c| !spoofs_table_text(*c));
+        Some(chars.take(max).collect())
     }
 }
 
@@ -412,6 +440,31 @@ pub fn list_pids(root: &Path) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_joined_into_argv0_still_gives_the_program_name() {
+        let mut p =
+            parse_stat("7 (brave) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0").unwrap();
+        p.cmdline = vec!["/opt/brave/brave --type=renderer --key=a/b= --x".into()];
+        assert_eq!(p.display_name(), "brave");
+        p.cmdline = vec!["/opt/brave/brave app://x/continue?id=1".into()];
+        assert_eq!(p.display_name(), "brave");
+        p.cmdline = vec!["/opt/My App/tool --x".into()];
+        assert_eq!(p.display_name(), "tool");
+        p.cmdline = vec!["avahi-daemon: running [host-4.local]".into()];
+        assert_eq!(p.display_name(), "avahi-daemon: running [host-4.local]");
+    }
+
+    #[test]
+    fn display_command_is_one_clean_line() {
+        let mut p = parse_stat("7 (sh) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0").unwrap();
+        assert_eq!(p.display_command(100), None);
+        p.cmdline = ["sh", "-c", "a\n\tb \u{202E}c\x1b[0m"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(p.display_command(100).unwrap(), "sh -c a  b c[0m");
+        assert_eq!(p.display_command(4).unwrap(), "sh -");
+    }
 
     #[test]
     fn stat_comm_with_spaces_and_parens() {
