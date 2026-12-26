@@ -43,7 +43,7 @@ mod platform {
     unsafe extern "C" {
         pub(super) fn kill(pid: i32, sig: i32) -> i32;
         pub(super) fn getpriority(which: i32, who: u32) -> i32;
-        pub(super) fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
         pub(super) fn __errno_location() -> *mut i32;
         fn syscall(num: i64, ...) -> i64;
         fn poll(fds: *mut PollFd, nfds: u64, timeout_ms: i32) -> i32;
@@ -221,6 +221,52 @@ mod platform {
         unsafe {
             *__errno_location() = 0;
         }
+    }
+
+    fn threads(pid: i32) -> Vec<i32> {
+        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return Vec::new();
+        };
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+
+    fn renice_one(tid: i32, nice: i32) -> Result<(), i32> {
+        match unsafe { setpriority(PRIO_PROCESS, tid as u32, nice) } {
+            0 => Ok(()),
+            _ => Err(last_errno()),
+        }
+    }
+
+    /// On Linux the nice value belongs to a thread, and setpriority on a
+    /// pid reaches only its main one, so go through them all.
+    pub(super) fn set_nice(pid: i32, nice: i32) -> ActionResult {
+        if let Err(e) = renice_one(pid, nice) {
+            return ActionResult::err(e);
+        }
+        let mut done = std::collections::HashSet::from([pid]);
+        let mut failed = None;
+        // A new thread inherits from the one that started it, which may not
+        // have been changed yet. Look again until nothing new turns up, but
+        // not forever: a process can start threads as fast as we look.
+        for _ in 0..10 {
+            let mut found = false;
+            for tid in threads(pid) {
+                if !done.insert(tid) {
+                    continue;
+                }
+                found = true;
+                match renice_one(tid, nice) {
+                    Ok(()) | Err(ESRCH) => {} // ESRCH: it has just ended
+                    Err(e) => failed = failed.or(Some(e)),
+                }
+            }
+            if !found {
+                break;
+            }
+        }
+        failed.map_or_else(ActionResult::ok, ActionResult::err)
     }
 
     /// SIGTERM, wait `grace` for exit, escalate to SIGKILL. Blocking
@@ -408,7 +454,6 @@ mod platform {
 #[cfg(target_os = "linux")]
 use platform::{
     PRIO_PROCESS, SIGCONT, SIGKILL, SIGSTOP, errno_reset, getpriority, kill, last_errno,
-    setpriority,
 };
 
 /// True if the process exists. Linux: kill(pid, 0) probes without
@@ -629,7 +674,7 @@ pub fn get_nice(pid: i32) -> Result<i32, i32> {
     }
 }
 
-/// Set the nice value. NOTE the evildojo lesson: an unprivileged caller
+/// Set the nice value of every thread. NOTE the evildojo lesson: an unprivileged caller
 /// MAY lower a nice value (raise priority) down to its own current nice,
 /// widened by RLIMIT_NICE. We do not special-case that here — we report
 /// whatever the kernel says via errno, and tests predict the outcome from
@@ -641,12 +686,7 @@ pub fn set_nice(pid: i32, nice: i32) -> ActionResult {
     }
     #[cfg(target_os = "linux")]
     {
-        let r = unsafe { setpriority(PRIO_PROCESS, pid as u32, nice) };
-        if r == 0 {
-            ActionResult::ok()
-        } else {
-            ActionResult::err(last_errno())
-        }
+        platform::set_nice(pid, nice)
     }
     #[cfg(target_os = "windows")]
     {
@@ -844,6 +884,51 @@ mod tests {
         assert_eq!(get_nice(r.pid as i32), Ok(7));
         let _ = force_kill_ref(r);
         let _ = c.wait();
+    }
+
+    const THREADED_CHILD: &str = "RSTMOG_TEST_THREADED_CHILD";
+
+    /// Not a test: what the next one starts, to have a process with threads.
+    #[test]
+    fn threaded_child() {
+        if std::env::var_os(THREADED_CHILD).is_none() {
+            return;
+        }
+        for _ in 0..4 {
+            std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30)));
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn set_nice_ref_reaches_every_thread() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "actions::tests::threaded_child"])
+            .env(THREADED_CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let r = child_ref(&c);
+        let nices = || -> Vec<i32> {
+            std::fs::read_dir(format!("/proc/{}/task", r.pid))
+                .unwrap()
+                .flatten()
+                .filter_map(|e| get_nice(e.file_name().to_str()?.parse().ok()?).ok())
+                .collect()
+        };
+        for _ in 0..500 {
+            if nices().len() >= 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let res = set_nice_ref(r, 7);
+        let after = nices();
+        let _ = force_kill_ref(r);
+        let _ = c.wait();
+        assert!(res.ok, "{res:?}");
+        assert!(after.len() >= 5, "{after:?}");
+        assert!(after.iter().all(|n| *n == 7), "{after:?}");
     }
 
     fn proc_state(pid: i32) -> Option<char> {
