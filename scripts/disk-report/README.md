@@ -43,16 +43,19 @@ and one directory per block device with the sysfs attributes copied out.
 Names such as `serial` are listed so we can see the file exists. The
 contents of serial numbers, WWNs, and NQNs are not copied.
 
-A `gap` line is a place the current reader and this kernel disagree. Two
-that show up in practice:
+A `gap` line is a place the current reader and this kernel disagree.
 
-- The Summary disk name is a LUKS mapper (`luks-…`) and the rates are
-  dashes. diskstats calls that device `dm-N`, and the `dm-` prefix is
-  not sampled. The archive names the whole disk underneath it.
-- A partition's type is `?` and its model is `-`. `queue/rotational` and
-  `device/model` are on the whole disk. From the partition they are
-  visible as `../queue/rotational` and `../device/model`, which the
-  reader does not open.
+Two layouts that rsTMOG 0.3.0 and earlier got wrong, and that this
+collector (version 2) describes with the corrected rules:
+
+- A LUKS or LVM root (`/dev/mapper/…`). diskstats calls that device
+  `dm-N`. The Summary page follows `dm/name` and `slaves/` to the whole
+  disk; older versions looked up the mapper name and printed dashes.
+- A partition's model and type. sysfs keeps `device/model` and
+  `queue/rotational` on the whole disk, one directory up. Older versions
+  only looked at the partition and printed `-` and `?`.
+
+A version 1 report shows both as `gap` lines.
 
 ## Check
 

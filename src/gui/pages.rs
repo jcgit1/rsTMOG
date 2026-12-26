@@ -45,6 +45,24 @@ fn hist_model(
     m
 }
 
+/// Dual-trace model for two throughput series in bytes per second.
+fn rate_model2(
+    n1: &str,
+    c1: egui::Color32,
+    h1: &[(u64, f64)],
+    n2: &str,
+    c2: egui::Color32,
+    h2: &[(u64, f64)],
+) -> GraphModel {
+    let mut m = hist_model2(n1, c1, h1, n2, c2, h2, WINDOW);
+    m.bytes_per_sec = true;
+    // an idle device gets a 0..1 KB/s axis, not 0..1 byte
+    if m.scale.current() < 1_000.0 {
+        m.scale.observe(1_000.0);
+    }
+    m
+}
+
 /// Build a dual-trace model from two parallel histories.
 fn hist_model2(
     n1: &str,
@@ -119,7 +137,7 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     "{} / {} — {} used{arc}",
                     gib(m.used_kib()),
                     gib(m.mem_total),
-                    dash(Some(m.used_percent()), "")
+                    dash(Some(m.used_percent()), "%")
                 ));
                 ui.end_row();
             }
@@ -964,12 +982,32 @@ pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot) {
             .unwrap_or(tmog_core::diskstats::DiskIdentity {
                 model: None,
                 rotational: None,
+                partition: false,
             });
         let util = s
             .disk_util
             .iter()
             .find(|(n, _)| *n == d.name)
             .and_then(|(_, u)| *u);
+        // A partition is part of the disk listed above it: one indented
+        // line of totals. Model, type and the graph belong to the disk.
+        if id.partition {
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.label(&d.name);
+                ui.weak(format!(
+                    "read {} M  write {} M  {}",
+                    d.read_bytes / 1_000_000,
+                    d.write_bytes / 1_000_000,
+                    match util {
+                        Some(u) => format!("busy {u:.0}%"),
+                        None => "busy -".into(),
+                    }
+                ));
+            });
+            continue;
+        }
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&d.name).strong());
             ui.label(id.model.unwrap_or("-".into()));
@@ -989,18 +1027,18 @@ pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot) {
             ));
         });
         if let Some((_, rh, wh)) = s.hist_disk.iter().find(|e| e.0 == d.name) {
-            let m = hist_model2(
+            let m = rate_model2(
                 "read",
                 egui::Color32::from_rgb(80, 200, 120),
                 rh,
                 "write",
                 egui::Color32::from_rgb(230, 170, 60),
                 wh,
-                WINDOW,
             );
             super::graph::graph_ui(ui, &m, 70.0);
+            // the axis' bottom label hangs below the frame
+            ui.add_space(8.0);
         }
-        ui.add_space(10.0);
     }
 }
 
@@ -1065,14 +1103,13 @@ pub fn network_ui(ui: &mut egui::Ui, s: &Snapshot) {
             ui.label(format!("tx {} MB", n.tx_bytes / 1_000_000));
         });
         if let Some((_, rh, th)) = s.hist_net.iter().find(|e| e.0 == n.name) {
-            let m = hist_model2(
+            let m = rate_model2(
                 "rx",
                 egui::Color32::from_rgb(80, 170, 230),
                 rh,
                 "tx",
                 egui::Color32::from_rgb(230, 120, 120),
                 th,
-                WINDOW,
             );
             super::graph::graph_ui(ui, &m, 70.0);
         }
@@ -1618,6 +1655,19 @@ mod tests {
             format_root_disk("nvme1n1", &snap),
             "nvme1n1  read 1.5 MB/s  write 0.2 MB/s  busy 4%"
         );
+    }
+
+    #[test]
+    fn rate_axis_covers_the_peak_and_floors_when_idle() {
+        let axis = |v: f64| {
+            let h = [(1, 0.0), (2, v)];
+            let c = egui::Color32::WHITE;
+            rate_model2("r", c, &h, "w", c, &[(1, 0.0), (2, 0.0)])
+                .scale
+                .current()
+        };
+        assert_eq!(axis(0.0), 1_000.0);
+        assert_eq!(axis(298_704.0), 298_704.0);
     }
 
     #[test]

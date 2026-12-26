@@ -585,12 +585,13 @@ impl Sampler {
             push(&mut hist.power, None);
         }
 
-        // disk rates (physical candidates only, matching the page filter)
+        // disk rates: whole disks, plus the device under `/` when that is a
+        // mapped volume spanning several of them (the Summary line)
         let mut disk_rates: RateHistory = Vec::new();
         for d in &self.snapshot.disks {
-            if !tmog_core::diskstats::is_physical_candidate(&d.name)
-                || tmog_core::diskstats::is_partition(root, &d.name)
-            {
+            let whole = tmog_core::diskstats::is_physical_candidate(&d.name)
+                && !tmog_core::diskstats::is_partition(root, &d.name);
+            if !whole && self.snapshot.root_disk.as_deref() != Some(d.name.as_str()) {
                 continue;
             }
             let rr = Self::rate(&mut self.prev_disk_read, &d.name, d.read_bytes, now_us);
@@ -678,9 +679,7 @@ impl Sampler {
                 .collect();
             snap.cpuinfo = cpuinfo::collect(root).ok();
             self.cpu0 = cpuinfo::present_cpus(root).first().copied();
-            snap.root_disk = tmog_core::fs::read_under(root, "proc/mounts")
-                .ok()
-                .and_then(|m| diskstats::root_disk_from_mounts(&m));
+            snap.root_disk = diskstats::root_disk(root);
         }
         snap.cpufreq0 = self.cpu0.map(|c| cpuinfo::read_cpufreq(root, c));
     }
@@ -745,6 +744,65 @@ mod tests {
         assert!(
             s.snapshot.cpuinfo.is_some(),
             "identities refreshed by the sampler"
+        );
+    }
+
+    /// LUKS root as reported from Debian: diskstats lists the mapped device
+    /// as dm-0, and `/` is mounted from /dev/mapper/luks-*.
+    #[test]
+    fn luks_root_gets_rates_and_busy_from_its_disk() {
+        let dir = std::env::temp_dir().join(format!("rstmog-luks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        let disk = "sys/devices/pci/nvme1n1";
+        write(&format!("{disk}/device/model"), "Test SSD\n");
+        write(&format!("{disk}/queue/rotational"), "0\n");
+        write(&format!("{disk}/nvme1n1p3/partition"), "3\n");
+        write("sys/devices/virtual/block/dm-0/dm/name", "luks-root\n");
+        write("sys/devices/virtual/block/dm-0/slaves/nvme1n1p3", "");
+        std::fs::create_dir_all(dir.join("sys/class/block")).unwrap();
+        for (name, target) in [
+            ("nvme1n1", "../../devices/pci/nvme1n1"),
+            ("nvme1n1p3", "../../devices/pci/nvme1n1/nvme1n1p3"),
+            ("dm-0", "../../devices/virtual/block/dm-0"),
+        ] {
+            std::os::unix::fs::symlink(target, dir.join("sys/class/block").join(name)).unwrap();
+        }
+        write("proc/mounts", "/dev/mapper/luks-root / ext4 rw 0 0\n");
+        let stats = |sectors: u64, busy: u64| {
+            format!(
+                "259 1 nvme1n1 9 0 {sectors} 0 9 0 {sectors} 0 0 {busy} 9 0 0 0 0 0 0\n\
+                 259 6 nvme1n1p3 9 0 {sectors} 0 9 0 {sectors} 0 0 {busy} 9 0 0 0 0 0 0\n\
+                 253 0 dm-0 9 0 {sectors} 0 9 0 {sectors} 0 0 {busy} 9 0 0 0 0 0 0\n"
+            )
+        };
+        write("proc/diskstats", &stats(1_000, 100));
+        let mut s = Sampler::with_root(dir.clone());
+        s.tick();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        write("proc/diskstats", &stats(9_000, 120));
+        s.tick();
+        let snap = &s.snapshot;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(snap.root_disk.as_deref(), Some("nvme1n1"));
+        let (_, r, w) = snap
+            .hist_disk
+            .iter()
+            .find(|e| e.0 == "nvme1n1")
+            .expect("root disk has a rate history");
+        assert!(r.last().unwrap().1 > 0.0 && w.last().unwrap().1 > 0.0);
+        let busy = snap.disk_util.iter().find(|u| u.0 == "nvme1n1").unwrap().1;
+        assert!(busy.is_some_and(|b| b > 0.0), "busy {busy:?}");
+        assert!(!snap.disk_ids["nvme1n1"].partition);
+        assert!(snap.disk_ids["nvme1n1p3"].partition);
+        assert_eq!(
+            snap.disk_ids["nvme1n1p3"].model.as_deref(),
+            Some("Test SSD")
         );
     }
 

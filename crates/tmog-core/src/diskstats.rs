@@ -87,10 +87,15 @@ pub struct DiskIdentity {
     pub model: Option<String>,
     /// 0 = SSD/NVMe, 1 = rotational
     pub rotational: Option<u64>,
+    /// a partition; model and type above are its disk's
+    pub partition: bool,
 }
 
+/// Model and SSD/HDD type. sysfs publishes both on the whole disk only, so
+/// a partition reports its parent's.
 pub fn read_identity(sysfs_root: &Path, name: &str) -> DiskIdentity {
-    let rel = |f: &str| format!("sys/class/block/{name}/{f}");
+    let disk = whole_disk(sysfs_root, name);
+    let rel = |f: &str| format!("sys/class/block/{disk}/{f}");
     // nvme devices keep model under device/model; SATA under device/model too
     let model = fs::read_under(sysfs_root, &rel("device/model"))
         .or_else(|_| fs::read_under(sysfs_root, &rel("device/../device/model")))
@@ -100,6 +105,7 @@ pub fn read_identity(sysfs_root: &Path, name: &str) -> DiskIdentity {
     DiskIdentity {
         model,
         rotational: fs::read_u64_under(sysfs_root, &rel("queue/rotational")).ok(),
+        partition: is_partition(sysfs_root, name),
     }
 }
 
@@ -126,27 +132,110 @@ pub fn physical_disk_name(name: &str) -> String {
     }
 }
 
-/// Block device that holds `/`, reduced to the physical disk we sample.
-/// `text` is `/proc/mounts`. Non-block roots (overlay, tmpfs) yield None.
-pub fn root_disk_from_mounts(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(dev) = parts.next() else { continue };
-        let Some(mnt) = parts.next() else { continue };
-        if mnt != "/" {
-            continue;
-        }
-        // tmpfs, overlay, and btrfs subvolume ids are not disks we sample.
-        if !dev.starts_with("/dev/") {
-            return None;
-        }
-        let name = dev.rsplit('/').next().unwrap_or(dev);
-        if name.is_empty() || !is_physical_candidate(name) {
-            return None;
-        }
-        return Some(physical_disk_name(name));
+/// Whole disk that owns `name`, from sysfs: a partition's directory sits
+/// inside its disk's. Falls back to the name when sysfs has no such node.
+fn whole_disk(root: &Path, name: &str) -> String {
+    if !block_node_exists(root, name) {
+        return physical_disk_name(name);
     }
-    None
+    if !is_partition(root, name) {
+        return name.to_string();
+    }
+    std::fs::canonicalize(root.join("sys/class/block").join(name))
+        .ok()
+        .and_then(|p| Some(p.parent()?.file_name()?.to_str()?.to_string()))
+        .filter(|parent| block_node_exists(root, parent))
+        .unwrap_or_else(|| physical_disk_name(name))
+}
+
+fn block_node_exists(root: &Path, name: &str) -> bool {
+    root.join("sys/class/block").join(name).exists()
+}
+
+/// Source device of the `/` mount in `/proc/mounts` text. The last entry
+/// wins, since a later mount covers an earlier one. Roots that are not a
+/// `/dev` node (overlay, tmpfs, zfs) yield None.
+fn root_mount_source(mounts: &str) -> Option<&str> {
+    mounts
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let dev = parts.next()?;
+            (parts.next()? == "/").then_some(dev)
+        })
+        .filter(|dev| dev.starts_with("/dev/"))
+}
+
+/// Kernel name (`dm-0`, `nvme1n1p2`) for a `/dev/...` path. diskstats and
+/// sysfs only know kernel names; `/dev/mapper/luks-...` and
+/// `/dev/mapper/vg-root` are udev names for a `dm-N` node.
+fn kernel_block_name(root: &Path, dev: &str) -> Option<String> {
+    let name = dev.rsplit('/').next().filter(|n| !n.is_empty())?;
+    if dev.strip_prefix("/dev/") == Some(name) && block_node_exists(root, name) {
+        return Some(name.to_string());
+    }
+    if dev.starts_with("/dev/mapper/") {
+        for node in fs::list_dir_sorted(root, "sys/class/block").unwrap_or_default() {
+            let matches = std::fs::read_to_string(node.join("dm/name"))
+                .is_ok_and(|dm_name| dm_name.trim() == name);
+            if matches {
+                return Some(node.file_name()?.to_str()?.to_string());
+            }
+        }
+    }
+    // /dev/root, /dev/vg/lv, ...: ask the kernel which device number is
+    // mounted. btrfs reports an anonymous 0:N here, which has no node.
+    let mountinfo = fs::read_under(root, "proc/self/mountinfo").ok()?;
+    let dev_num = mountinfo.lines().rev().find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        (*f.get(4)? == "/").then(|| f[2].to_string())
+    })?;
+    fs::read_under(root, &format!("sys/dev/block/{dev_num}/uevent"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("DEVNAME=").map(str::to_string))
+}
+
+/// Whole disks underneath `name`: through device-mapper layers (LUKS, LVM)
+/// via `slaves/`, then from partition to disk. Other stacked devices such
+/// as `md0` keep their own counters and are left as they are.
+fn backing_disks(root: &Path, name: &str, depth: u8, out: &mut Vec<String>) {
+    let slaves = if name.starts_with("dm-") && depth > 0 {
+        fs::list_dir_sorted(root, &format!("sys/class/block/{name}/slaves")).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if slaves.is_empty() {
+        let disk = whole_disk(root, name);
+        if !out.contains(&disk) {
+            out.push(disk);
+        }
+        return;
+    }
+    for s in slaves.iter().filter_map(|p| p.file_name()?.to_str()) {
+        backing_disks(root, s, depth - 1, out);
+    }
+}
+
+/// Diskstats name whose rates stand for `/`: the disk under it, or the
+/// mapped device itself when it spans several disks (LVM over two drives).
+/// None when `/` is not on a block device.
+pub fn root_disk(root: &Path) -> Option<String> {
+    let mounts = fs::read_under(root, "proc/mounts").ok()?;
+    let dev = root_mount_source(&mounts)?;
+    let Some(name) = kernel_block_name(root, dev) else {
+        // No sysfs to ask: a plain /dev/sda1 still names its disk.
+        let name = dev.strip_prefix("/dev/")?;
+        return (!name.contains('/') && is_physical_candidate(name))
+            .then(|| physical_disk_name(name));
+    };
+    let mut disks = Vec::new();
+    backing_disks(root, &name, 8, &mut disks);
+    match disks.as_slice() {
+        [one] => Some(one.clone()),
+        _ => Some(name),
+    }
 }
 
 /// True when the device has a `partition` attribute (it IS a partition).
@@ -184,12 +273,165 @@ mod tests {
         assert_eq!(physical_disk_name("nvme0n1"), "nvme0n1");
         assert_eq!(physical_disk_name("sda1"), "sda");
         assert_eq!(physical_disk_name("mmcblk0p2"), "mmcblk0");
+    }
+
+    #[test]
+    fn root_mount_source_is_the_last_root_entry() {
         let mounts = "\
 /dev/nvme1n1p1 /boot ext4 rw 0 0
+rootfs / rootfs rw 0 0
 /dev/nvme1n1p2 / btrfs rw,relatime 0 0
 ";
-        assert_eq!(root_disk_from_mounts(mounts).as_deref(), Some("nvme1n1"));
-        assert_eq!(root_disk_from_mounts("overlay / overlay rw 0 0"), None);
+        assert_eq!(root_mount_source(mounts), Some("/dev/nvme1n1p2"));
+        assert_eq!(root_mount_source("overlay / overlay rw 0 0"), None);
+        assert_eq!(root_mount_source("/dev/sda1 /home ext4 rw 0 0"), None);
+    }
+
+    /// Throwaway `/proc` + `/sys` tree with the kernel's symlink layout.
+    struct Tree(std::path::PathBuf);
+
+    impl Tree {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("rstmog-disk-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("sys/class/block")).unwrap();
+            Tree(dir)
+        }
+        fn write(&self, rel: &str, body: &str) {
+            let path = self.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        fn node(&self, name: &str, device_dir: &str) {
+            let dir = format!("sys/devices/{device_dir}");
+            std::fs::create_dir_all(self.0.join(&dir)).unwrap();
+            std::os::unix::fs::symlink(
+                self.0.join(&dir),
+                self.0.join("sys/class/block").join(name),
+            )
+            .unwrap();
+        }
+        fn disk(&self, name: &str, model: &str, rotational: &str, partitions: u32) {
+            self.node(name, &format!("pci/{name}"));
+            self.write(&format!("sys/devices/pci/{name}/device/model"), model);
+            self.write(
+                &format!("sys/devices/pci/{name}/queue/rotational"),
+                rotational,
+            );
+            let sep = if name.ends_with(|c: char| c.is_ascii_digit()) {
+                "p"
+            } else {
+                ""
+            };
+            for i in 1..=partitions {
+                let part = format!("{name}{sep}{i}");
+                self.node(&part, &format!("pci/{name}/{part}"));
+                self.write(
+                    &format!("sys/devices/pci/{name}/{part}/partition"),
+                    &format!("{i}\n"),
+                );
+            }
+        }
+        fn dm(&self, name: &str, dm_name: &str, slaves: &[&str]) {
+            self.node(name, &format!("virtual/block/{name}"));
+            self.write(
+                &format!("sys/devices/virtual/block/{name}/dm/name"),
+                &format!("{dm_name}\n"),
+            );
+            for s in slaves {
+                self.write(&format!("sys/devices/virtual/block/{name}/slaves/{s}"), "");
+            }
+        }
+        fn root_disk(&self, mounts: &str) -> Option<String> {
+            self.write("proc/mounts", mounts);
+            root_disk(&self.0)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Layout from a Debian 13 report: LUKS root and LUKS home on two
+    /// partitions of the second NVMe drive. The Summary page looked up the
+    /// `luks-...` name, which diskstats never lists, and printed dashes.
+    #[test]
+    fn luks_root_maps_to_the_disk_underneath() {
+        let t = Tree::new("luks");
+        t.disk("nvme0n1", "KINGSTON SNV3S500G\n", "0\n", 3);
+        t.disk("nvme1n1", "SPCC M.2 PCIe SSD       \n", "0\n", 4);
+        t.dm("dm-0", "luks-root", &["nvme1n1p3"]);
+        t.dm("dm-1", "luks-home", &["nvme1n1p4"]);
+        let mounts = "\
+/dev/mapper/luks-root / ext4 rw,lazytime,noatime 0 0
+/dev/nvme1n1p2 /boot ext4 rw,lazytime,noatime 0 0
+/dev/mapper/luks-home /home ext4 rw,lazytime,noatime 0 0
+";
+        assert_eq!(t.root_disk(mounts).as_deref(), Some("nvme1n1"));
+        // unencrypted roots keep working
+        assert_eq!(
+            t.root_disk("/dev/nvme0n1p3 / ext4 rw 0 0\n").as_deref(),
+            Some("nvme0n1")
+        );
+        assert_eq!(t.root_disk("overlay / overlay rw 0 0\n"), None);
+        // a mapper name nothing in sysfs claims is not a disk we can show
+        assert_eq!(t.root_disk("/dev/mapper/gone / ext4 rw 0 0\n"), None);
+    }
+
+    #[test]
+    fn stacked_and_spanning_roots() {
+        let t = Tree::new("stacked");
+        t.disk("sda", "Disk A\n", "1\n", 2);
+        t.disk("sdb", "Disk B\n", "1\n", 1);
+        // LVM on LUKS on sda2
+        t.dm("dm-0", "crypt", &["sda2"]);
+        t.dm("dm-1", "vg-root", &["dm-0"]);
+        // one volume over both drives has no single disk under it
+        t.dm("dm-2", "vg-span", &["sda1", "sdb1"]);
+        // two partitions of the same drive do
+        t.dm("dm-3", "vg-same", &["sda1", "sda2"]);
+        let root = |name: &str| t.root_disk(&format!("/dev/mapper/{name} / ext4 rw 0 0\n"));
+        assert_eq!(root("vg-root").as_deref(), Some("sda"));
+        assert_eq!(root("vg-span").as_deref(), Some("dm-2"));
+        assert_eq!(root("vg-same").as_deref(), Some("sda"));
+
+        // software RAID keeps its own counters
+        t.node("md0", "virtual/block/md0");
+        t.write("sys/devices/virtual/block/md0/slaves/sda1", "");
+        assert_eq!(
+            t.root_disk("/dev/md0 / ext4 rw 0 0\n").as_deref(),
+            Some("md0")
+        );
+
+        // /dev/root is not a node; the mounted device number is
+        t.write(
+            "proc/self/mountinfo",
+            "37 2 8:17 / / rw,noatime - ext4 /dev/root rw\n",
+        );
+        t.write("sys/dev/block/8:17/uevent", "MAJOR=8\nDEVNAME=sdb1\n");
+        assert_eq!(
+            t.root_disk("/dev/root / ext4 rw 0 0\n").as_deref(),
+            Some("sdb")
+        );
+    }
+
+    #[test]
+    fn partitions_take_model_and_type_from_their_disk() {
+        let t = Tree::new("identity");
+        t.disk("nvme1n1", "SPCC M.2 PCIe SSD       \n", "0\n", 4);
+        // xvda1 is a partition the name heuristic does not know
+        t.disk("xvda", "Xen disk\n", "1\n", 1);
+        for name in ["nvme1n1", "nvme1n1p1", "nvme1n1p4"] {
+            let id = read_identity(&t.0, name);
+            assert_eq!(id.model.as_deref(), Some("SPCC M.2 PCIe SSD"), "{name}");
+            assert_eq!(id.rotational, Some(0), "{name}");
+        }
+        let id = read_identity(&t.0, "xvda1");
+        assert_eq!(id.model.as_deref(), Some("Xen disk"));
+        assert_eq!(id.rotational, Some(1));
     }
 
     #[test]
@@ -257,7 +499,8 @@ mod tests {
             u,
             DiskIdentity {
                 model: None,
-                rotational: None
+                rotational: None,
+                partition: false,
             }
         );
     }

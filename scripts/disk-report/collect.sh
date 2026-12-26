@@ -25,7 +25,7 @@ set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
 
-COLLECTOR_VERSION=1
+COLLECTOR_VERSION=2
 MAX_BYTES=262144
 MAX_DETAIL=128
 INTERVAL=1
@@ -488,6 +488,45 @@ walk_whole_disks() {
   done
 }
 
+# Same rule as root_disk in crates/tmog-core/src/diskstats.rs: walk dm
+# layers down to whole disks; a volume over several keeps its own name.
+reader_root_name() {
+  local READER_DISKS=()
+  reader_walk "$1" 8
+  if ((${#READER_DISKS[@]} == 1)); then
+    printf '%s\n' "${READER_DISKS[0]}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+reader_walk() {
+  local name=$1 depth=$2 s
+  local slaves=()
+  if [[ $name == dm-* ]] && ((depth > 0)); then
+    mapfile -t slaves < <(slaves_of "$name")
+  fi
+  if ((${#slaves[@]})); then
+    for s in "${slaves[@]}"; do
+      reader_walk "$s" $((depth - 1))
+    done
+    return
+  fi
+  name=$(reader_whole_disk "$name")
+  case " ${READER_DISKS[*]-} " in
+    *" $name "*) ;;
+    *) READER_DISKS+=("$name") ;;
+  esac
+}
+
+reader_whole_disk() {
+  if is_partition_node "$1"; then
+    basename "$(dirname "$(readlink -f "$(under "sys/class/block/$1")")")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # --- report body -------------------------------------------------------------
 
 manifest() {
@@ -922,11 +961,11 @@ write_summary() {
     printf '  sectors are 512 bytes. io-ticks is field 10, milliseconds doing IO.\n'
     printf '  14 tokens: kernel before 4.18. 18 tokens: discard (4.18). 20 tokens: flush (5.5).\n'
     printf '  lines under 14 tokens are dropped.\n'
-    printf '  identity files opened: device/model, then device/../device/model, then queue/rotational\n'
+    printf '  identity files opened on the whole disk: device/model, then device/../device/model, then queue/rotational\n'
     printf '  partition test: sys/class/block/NAME/partition nonzero. The name heuristic is separate.\n'
     printf '  hidden prefixes: loop ram zram zd dm-\n'
-    printf '  Summary rates look up the root mount basename. Partitions are reduced only when the name looks like sd/nvme/mmc.\n'
-    printf '  Disks page type uses queue/rotational on that node only: 1=HDD, any other number=SSD, missing=?\n'
+    printf '  Summary rates follow the root mount through dm slaves to the whole disk. A volume over several disks keeps its dm name.\n'
+    printf '  Disks page type uses queue/rotational of the whole disk: 1=HDD, any other number=SSD, missing=?\n'
     printf '  Disks page model uses the identity files only; missing prints -\n'
     printf '  busy - means no delta was available. busy 0%% means io-ticks did not move.\n'
 
@@ -1009,7 +1048,9 @@ write_summary() {
     fi
 
     local rname= show_name= lookup=
-    if [[ -n $root_base && $root_dev == /dev/* ]]; then
+    if [[ $root_dev == /dev/* && -n $RESOLVED ]]; then
+      rname=$(reader_root_name "$RESOLVED")
+    elif [[ $root_dev == /dev/* && ${root_dev#/dev/} == "$root_base" ]]; then
       if is_physical_name "$root_base"; then
         rname=$(physical_disk_name "$root_base")
       fi
@@ -1024,7 +1065,7 @@ write_summary() {
     else
       printf 'rstmog-root-name: (none)\n'
     fi
-    if [[ -n $lookup ]] && sampled_name "$lookup"; then
+    if [[ -n $lookup && -n ${T1_FIELDS[$lookup]+x} ]]; then
       printf 'rstmog-root-sampled: yes\n'
       local dr=0 dw=0 di=0
       if [[ -n ${T0_RSEC[$lookup]+x} && -n ${T1_RSEC[$lookup]+x} ]]; then
@@ -1045,10 +1086,7 @@ write_summary() {
     if [[ -n $shown_base && -z ${T1_FIELDS[$shown_base]+x} ]]; then
       printf 'gap root: basename not in diskstats\n'
     fi
-    if [[ -n $RESOLVED ]] && ! is_physical_name "$RESOLVED"; then
-      printf 'gap root: %s excluded by name prefix\n' "$RESOLVED"
-    fi
-    if [[ -n $show_name ]] && { [[ -z $lookup ]] || ! sampled_name "$lookup"; } && ((${#WHOLE_DISKS[@]})); then
+    if [[ -n $show_name && -z ${T1_FIELDS[$lookup]+x} ]] && ((${#WHOLE_DISKS[@]})); then
       printf 'gap root: summary looks up %s; sampled whole disk is %s\n' \
         "$show_name" "${WHOLE_DISKS[0]}"
     fi
@@ -1105,12 +1143,16 @@ write_summary() {
         hidden=yes
       fi
       local rf
-      rf=$(under "sys/class/block/$name/queue/rotational")
+      local id_node=$name
+      if is_partition_node "$name"; then
+        id_node=$(reader_whole_disk "$name")
+      fi
+      rf=$(under "sys/class/block/$id_node/queue/rotational")
       if [[ -f $rf && -r $rf ]]; then
         rota=$(read_oneline "$rf")
       fi
       local mf
-      mf=$(under "sys/class/block/$name/device/model")
+      mf=$(under "sys/class/block/$id_node/device/model")
       if [[ -f $mf && -r $mf ]]; then
         model=$(redact_line "$(read_oneline "$mf")")
       fi
@@ -1131,21 +1173,27 @@ write_summary() {
       if [[ $heur != "$sysfs_part" ]]; then
         printf 'gap %s: partition heuristic=%s sysfs-partition=%s\n' "$name" "$heur" "$sysfs_part"
       fi
-      # Paths the reader opens, then the parent paths it does not.
-      probe_file "$name" queue/rotational rstmog-reads
-      probe_file "$name" device/model rstmog-reads
-      probe_file "$name" device/../device/model rstmog-reads
-      probe_file "$name" ../queue/rotational unread
-      probe_file "$name" ../device/model unread
+      # The reader opens these on the whole disk: the parent directory for
+      # a partition, the node itself otherwise.
+      local own_tag=rstmog-reads parent_tag=unread
+      if [[ $sysfs_part == yes ]]; then
+        own_tag=unread
+        parent_tag=rstmog-reads
+      fi
+      probe_file "$name" queue/rotational "$own_tag"
+      probe_file "$name" device/model "$own_tag"
+      probe_file "$name" device/../device/model "$own_tag"
+      probe_file "$name" ../queue/rotational "$parent_tag"
+      probe_file "$name" ../device/model "$parent_tag"
       local own_rot parent_rot own_model parent_model
       own_rot=$(probe_value "$name" queue/rotational || true)
       parent_rot=$(probe_value "$name" ../queue/rotational || true)
       own_model=$(probe_value "$name" device/model || true)
       parent_model=$(probe_value "$name" ../device/model || true)
-      if [[ -z $own_rot && -n $parent_rot ]]; then
+      if [[ $sysfs_part == no && -z $own_rot && -n $parent_rot ]]; then
         printf 'gap %s: rotational parent=[%s]\n' "$name" "$parent_rot"
       fi
-      if [[ -z $own_model && -n $parent_model ]]; then
+      if [[ $sysfs_part == no && -z $own_model && -n $parent_model ]]; then
         printf 'gap %s: model parent=[%s]\n' "$name" "$parent_model"
       fi
       local read_m=0 write_m=0 busy=-
@@ -1346,25 +1394,22 @@ EOF
 
   local sum=$OUT/summary.txt
   need() { grep -q -F -- "$1" "$sum" || fail "summary missing: $1"; }
-  need 'collector-version: 1'
+  need 'collector-version: 2'
   need 'basename-in-diskstats: no'
   need 'resolved-diskstats-name: dm-0'
   need 'dm-uuid-kind: LUKS2'
   need 'dm-name-filter: excluded'
   need 'underlying-whole-disk: nvme0n1'
-  need 'rstmog-root-name: luks-<id-1>'
-  need 'rstmog-root-sampled: no'
-  need 'summary-would-show: luks-<id-1>  read -  write -  busy -'
+  need 'rstmog-root-name: nvme0n1'
+  need 'rstmog-root-sampled: yes'
+  need 'summary-would-show: nvme0n1  read '
   need 'gap root: basename not in diskstats'
-  need 'gap root: dm-0 excluded by name prefix'
-  need 'gap root: summary looks up luks-<id-1>; sampled whole disk is nvme0n1'
-  need 'probe nvme0n1p1 queue/rotational: miss rstmog-reads'
-  need 'probe nvme0n1p1 ../queue/rotational: hit [0] unread'
-  need 'probe nvme0n1p1 ../device/model: hit [Test SSD 9900] unread'
+  need 'probe nvme0n1p1 queue/rotational: miss unread'
+  need 'probe nvme0n1p1 ../queue/rotational: hit [0] rstmog-reads'
+  need 'probe nvme0n1p1 ../device/model: hit [Test SSD 9900] rstmog-reads'
+  need 'device nvme0n1p1: kind=part sampled=no type=SSD model=[Test SSD 9900]'
   need 'probe nvme0n1 device/model: hit [Test SSD 9900] rstmog-reads'
   need 'probe nvme0n1 device/../device/model: miss rstmog-reads'
-  need 'gap nvme0n1p1: rotational parent=[0]'
-  need 'gap nvme0n1p1: model parent=[Test SSD 9900]'
   need 'dropped-short: weirdshort fields=5'
   need 'diskstats-fields: 20 x'
   need 'counters-moved: none'
