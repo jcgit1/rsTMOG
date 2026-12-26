@@ -1337,11 +1337,6 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
     fn clicking_the_icon_opens_live_info_and_clicking_away_closes_it() {
         let ctx = egui::Context::default();
         let mut t = DiskTools::default();
-        let disk = std::fs::read_dir("/sys/class/block")
-            .unwrap()
-            .flatten()
-            .find_map(|e| e.file_name().into_string().ok());
-        let Some(disk) = disk else { return };
         let mut at = egui::Pos2::ZERO;
         let mut frame = |events: Vec<egui::Event>| {
             let raw = egui::RawInput {
@@ -1351,7 +1346,8 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     at = ui.cursor().min + egui::vec2(8.0, 8.0);
-                    t.info_button(ui, &disk);
+                    // any name will do: the popup opens for a disk that is gone too
+                    t.info_button(ui, "sdtest");
                 });
             });
             at

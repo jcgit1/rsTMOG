@@ -914,16 +914,37 @@ mod menu_tests {
         texts(ctx.run(raw, |ctx| eframe::App::update(app, ctx, &mut window)))
     }
 
+    fn one_partitioned_disk() -> crate::sampler::Snapshot {
+        let mut snap = crate::sampler::Snapshot::default();
+        for (name, partition) in [("sdtest", false), ("sdtest1", true)] {
+            let line = format!("8 0 {name} 10 0 2048 0 10 0 4096 0 0 0 0");
+            let counters = tmog_core::diskstats::parse_diskstats_line(&line).unwrap();
+            snap.disks.push(counters);
+            let id = tmog_core::diskstats::DiskIdentity {
+                model: None,
+                rotational: None,
+                partition,
+            };
+            snap.disk_ids.insert(name.into(), id);
+        }
+        snap
+    }
+
     #[test]
     fn choosing_a_partition_layout_changes_the_page_and_is_saved() {
         let mut app = App::new_for_capture(50);
+        // made-up disks: a container may show none of its own
+        app.sampler = SamplerHandle::fixed(one_partitioned_disk());
+        app.pull_snapshot();
+        app.load_partitions();
+        app.inode_watch = inode_watch::InodeWatch::off();
         app.page = Page::Disks;
         app.show_settings = true;
         let ctx = egui::Context::default();
+        // a new window is measured first and placed after that
         let mut seen = Vec::new();
-        for _ in 0..20 {
+        for _ in 0..5 {
             seen = whole_frame(&ctx, &mut app, vec![]);
-            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         for (label, value) in [
             ("Single lines", "rows"),
