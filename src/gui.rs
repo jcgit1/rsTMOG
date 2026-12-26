@@ -7,6 +7,7 @@ pub mod inode_watch;
 mod load_meter;
 pub mod mem_dump;
 pub mod pages;
+pub mod partitions;
 pub mod proc_table;
 
 use crate::bg::SamplerHandle;
@@ -51,6 +52,7 @@ pub struct App {
     mem_dump: mem_dump::MemDump,
     /// low-inode checks and the window that reports them
     inode_watch: inode_watch::InodeWatch,
+    partitions: partitions::Partitions,
     /// last settings-save failure; shown until a later save succeeds
     settings_error: Option<String>,
     timer_started: bool,
@@ -89,6 +91,7 @@ impl App {
             cpu_core_panel: None,
             disk_tools: disk_tools::DiskTools::default(),
             inode_watch: inode_watch::InodeWatch::default(),
+            partitions: partitions::Partitions::default(),
             mem_dump: mem_dump::MemDump::default(),
             settings_error: None,
             timer_started: false,
@@ -162,6 +165,7 @@ impl App {
             cpu_core_panel: None,
             disk_tools: disk_tools::DiskTools::default(),
             inode_watch: inode_watch::InodeWatch::default(),
+            partitions: partitions::Partitions::default(),
             mem_dump: mem_dump::MemDump::default(),
             settings_error: None,
             timer_started: false,
@@ -179,6 +183,11 @@ impl App {
     /// Publish the latest snapshot into the frame slot before a capture.
     pub fn pull_snapshot(&mut self) {
         self.snap = self.sampler.snapshot();
+    }
+
+    /// Read what the window would fetch in the background (headless capture).
+    pub fn load_partitions(&mut self) {
+        self.partitions.read_now(&self.snap);
     }
 
     /// Open the Tools window for the first disk (headless capture).
@@ -364,6 +373,9 @@ impl eframe::App for App {
                     }
                     ui.separator();
                     let now = inode_watch::unix_now();
+                    ui.label(egui::RichText::new("Disks").strong());
+                    persist_now |= partitions::layout_ui(ui, &mut self.settings.disk_partitions);
+                    ui.add_space(4.0);
                     persist_now |= self.inode_watch.settings_ui(ui, &mut self.settings, now);
                     ui.separator();
                     if ui.button("Save now").clicked() {
@@ -698,7 +710,21 @@ impl App {
             Page::Cpu => pages::cpu_ui(ui, snap, &mut self.cpu_core_panel),
             Page::Gpu => pages::gpu_ui(ui, snap),
             Page::Memory => pages::memory_ui(ui, snap),
-            Page::Disks => pages::disks_ui(ui, snap, &mut self.disk_tools),
+            Page::Disks => {
+                self.partitions.poll(ui.ctx(), snap);
+                egui::ScrollArea::vertical()
+                    .id_salt("disks_page")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        pages::disks_ui(
+                            ui,
+                            snap,
+                            &mut self.disk_tools,
+                            &self.partitions,
+                            &self.settings.disk_partitions,
+                        );
+                    });
+            }
             Page::Network => pages::network_ui(ui, snap),
             Page::Thermals => pages::thermals_ui(ui, snap),
             Page::Processes => proc_table::processes_table_ui(ui, snap, &mut self.proc_state),

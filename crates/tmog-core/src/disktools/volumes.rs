@@ -133,7 +133,7 @@ fn mounts(root: &Path) -> Vec<Mount> {
 }
 
 /// Filesystem type udev recorded when the device appeared.
-fn udev_fs_type(root: &Path, kname: &str) -> Option<String> {
+pub(super) fn udev_fs_type(root: &Path, kname: &str) -> Option<String> {
     let num = fs::read_under(root, &format!("sys/class/block/{kname}/dev")).ok()?;
     fs::read_under(root, &format!("run/udev/data/b{}", num.trim()))
         .ok()?

@@ -118,7 +118,6 @@ impl InodeWatch {
     /// The Disks section of Settings. True when `settings` changed.
     pub fn settings_ui(&self, ui: &mut egui::Ui, settings: &mut Settings, now: u64) -> bool {
         let mut changed = false;
-        ui.label(RichText::new("Disks").strong());
         ui.label("Notify me when these disks run low on inodes:");
         if self.disks.is_empty() {
             ui.weak("No disks found.");

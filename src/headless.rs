@@ -13,6 +13,7 @@ use egui::epaint::TextureId;
 
 pub fn capture(app: &mut App, page: crate::gui::Page, out: &std::path::Path) -> anyhow::Result<()> {
     let visuals = crate::gui::theme_visuals(app.theme());
+    app.load_partitions();
     render(visuals, out, |ctx| {
         crate::gui::render_page(ctx, app, page);
     })

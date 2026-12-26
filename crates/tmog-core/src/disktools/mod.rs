@@ -9,6 +9,7 @@
 pub mod badblocks;
 pub mod blocks;
 pub mod frag;
+pub mod partition;
 pub mod run;
 pub mod scan;
 pub mod space;
