@@ -18,14 +18,22 @@ pub fn capture(app: &mut App, page: crate::gui::Page, out: &std::path::Path) -> 
     })
 }
 
-/// Draw `ui` and write it as a PNG.
+/// Draw `ui` at the default window size and write it as a PNG.
 pub fn render(
     visuals: egui::Visuals,
+    out: &std::path::Path,
+    ui: impl FnMut(&egui::Context),
+) -> anyhow::Result<()> {
+    render_sized(visuals, (1100, 700), out, ui)
+}
+
+pub fn render_sized(
+    visuals: egui::Visuals,
+    (w, h): (u32, u32),
     out: &std::path::Path,
     mut ui: impl FnMut(&egui::Context),
 ) -> anyhow::Result<()> {
     let scale = 1.0f32;
-    let (w, h) = (1100u32, 700u32);
     let ctx = egui::Context::default();
     ctx.set_visuals(visuals);
     let mut raw = egui::RawInput {

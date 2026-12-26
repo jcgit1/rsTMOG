@@ -51,6 +51,7 @@ impl ProcTableState {
             "mem" => SortKey::Mem,
             "user" => SortKey::User,
             "threads" => SortKey::Threads,
+            "command" => SortKey::Command,
             _ => SortKey::Cpu,
         };
         ProcTableState {
@@ -74,6 +75,7 @@ impl ProcTableState {
             SortKey::Mem => "mem",
             SortKey::User => "user",
             SortKey::Threads => "threads",
+            SortKey::Command => "command",
         }
         .to_string();
         s.proc_sort_desc = self.dir == SortDir::Desc;
@@ -82,18 +84,40 @@ impl ProcTableState {
     }
 }
 
-/// Cell padding inside the table grid (left inset for every cell so text
-/// never touches the column borders we draw).
-const CELL_PAD: egui::Vec2 = egui::vec2(6.0, 2.0);
+/// Space between a cell's text and the column edges.
+const CELL_PAD: f32 = 6.0;
 
-/// Monospace column widths (in characters) shared by the header and body so
-/// they line up. The name column gets the slack; pid/cpu/mem are bounded,
-/// and user is wide enough for any real name.
-const PID_W: usize = 7;
-const NAME_W: usize = 38;
-const CPU_W: usize = 5;
-const MEM_W: usize = 9;
-const USER_W: usize = 12;
+/// Columns left to right, with the order `Widths` uses.
+const COLUMNS: [(&str, SortKey); 6] = [
+    ("pid", SortKey::Pid),
+    ("name", SortKey::Name),
+    ("cpu%", SortKey::Cpu),
+    ("mem", SortKey::Mem),
+    ("user", SortKey::User),
+    ("command", SortKey::Command),
+];
+
+/// Column widths in points; 0 hides the column.
+type Widths = [f32; 6];
+
+/// Share `avail` points between the columns so they fill it exactly. Pid,
+/// cpu, mem and user need a known amount; name and command split the rest.
+/// When that is too little, user narrows, then goes, then command goes.
+fn column_widths(avail: f32, char_w: f32, tree: bool) -> Widths {
+    let w = |chars: f32| (chars * char_w + 2.0 * CELL_PAD).ceil();
+    let (pid, cpu, mem) = (w(7.0), w(6.0), w(9.0));
+    let (name_min, name_max) = (w(16.0), w(if tree { 48.0 } else { 32.0 }));
+    let command_min = w(16.0);
+    let fixed = pid + cpu + mem;
+    for user in [w(12.0), w(8.0), 0.0] {
+        let rest = avail - fixed - user;
+        if rest >= name_min + command_min {
+            let name = (rest * 0.35).round().clamp(name_min, name_max);
+            return [pid, name, cpu, mem, user, rest - name];
+        }
+    }
+    [pid, (avail - fixed).max(w(4.0)), cpu, mem, 0.0, 0.0]
+}
 
 /// Header text with the sort arrow appended when this column is active.
 fn header_label(label: &str, key: SortKey, st: &ProcTableState) -> String {
@@ -108,26 +132,46 @@ fn header_label(label: &str, key: SortKey, st: &ProcTableState) -> String {
     format!("{label}{arrow}")
 }
 
-/// Pad/truncate to exactly `n` characters (left-aligned).
-fn pad(s: &str, n: usize) -> String {
-    let t = truncate(s, n);
-    format!("{t:<n$}")
+/// Paint one cell's text, cut with an ellipsis at the column edge. Returns
+/// whether it was cut.
+fn paint_cell(
+    ui: &egui::Ui,
+    cell: egui::Rect,
+    text: String,
+    font: &egui::FontId,
+    color: egui::Color32,
+    right: bool,
+) -> bool {
+    let room = cell.width() - 2.0 * CELL_PAD;
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font.clone(), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let galley = ui.painter().layout_job(job);
+    let x = if right {
+        cell.right() - CELL_PAD - galley.size().x
+    } else {
+        cell.left() + CELL_PAD
+    };
+    let y = cell.center().y - galley.size().y / 2.0;
+    let cut = galley.elided;
+    ui.painter().galley(egui::pos2(x, y), galley, color);
+    cut
 }
 
-/// Pad/truncate to exactly `n` characters (right-aligned, for numbers).
-fn pad_left(s: &str, n: usize) -> String {
-    let t = truncate(s, n);
-    format!("{t:>n$}")
-}
-
-/// Convenience: pad a `String` by value.
-fn pads(s: String, n: usize) -> String {
-    pad(&s, n)
-}
-
-/// Convenience: pad a `String` by value, right-aligned.
-fn pads_left(s: String, n: usize) -> String {
-    pad_left(&s, n)
+/// The cells of a row, left to right, skipping hidden columns.
+fn cells(row: egui::Rect, widths: &Widths) -> impl Iterator<Item = (usize, egui::Rect)> {
+    let mut x = row.left();
+    widths
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| **w > 0.0)
+        .map(move |(i, w)| {
+            let r =
+                egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*w, row.height()));
+            x += w;
+            (i, r)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 pub fn processes_table_ui(ui: &mut egui::Ui, s: &Snapshot, st: &mut ProcTableState) {
@@ -135,10 +179,11 @@ pub fn processes_table_ui(ui: &mut egui::Ui, s: &Snapshot, st: &mut ProcTableSta
 
     // ---- toolbar ----
     ui.horizontal(|ui| {
+        let filter_w = (ui.available_width() - 210.0).clamp(60.0, 220.0);
         ui.add(
             egui::TextEdit::singleline(&mut st.filter)
                 .hint_text("filter name/cmdline/user/pid")
-                .desired_width(220.0),
+                .desired_width(filter_w),
         );
         if ui.checkbox(&mut st.tree, "tree").changed() && st.tree {
             // tree + cpu sort is confusing (parents float); keep it allowed
@@ -172,165 +217,85 @@ pub fn processes_table_ui(ui: &mut egui::Ui, s: &Snapshot, st: &mut ProcTableSta
             .collect()
     };
 
-    // ---- table: header + body in ONE grid so columns share widths,
-    // with row/column borders drawn on the grid's background layer ----
+    // ---- table: the header stays put, the body scrolls. Both use the same
+    // widths, worked out from the window every frame ----
     let mut click: Option<SortKey> = None;
-    // row clicked this frame (applied after the grid so the highlight and
+    // row clicked this frame (applied after the loop so the highlight and
     // the re-sorted rows appear on the same frame)
     let mut clicked_pid: Option<u32> = None;
 
-    // Border colour/stroke: theme widget stroke, bumped to visible width.
-    let border_stroke = {
-        let s = ui.visuals().widgets.noninteractive.bg_stroke;
-        egui::Stroke::new(1.0_f32, s.color)
-    };
-    let sel_bg = ui.visuals().selection.bg_fill;
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let (char_w, text_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+    let row_h = (text_h + 4.0).ceil();
+    let border = egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let avail = ui.available_width() - ui.spacing().scroll.allocated_width();
+    let widths = column_widths(avail, char_w, st.tree);
+    let table_w: f32 = widths.iter().sum();
+    ui.spacing_mut().item_spacing.y = 0.0;
 
-    let mut rows_rects: Vec<egui::Rect> = Vec::new();
-    let mut sel_row: Option<usize> = None;
+    let (head, _) = ui.allocate_exact_size(egui::vec2(table_w, row_h), egui::Sense::hover());
+    for (i, rect) in cells(head, &widths) {
+        let (label, key) = COLUMNS[i];
+        let resp = ui
+            .interact(rect, ui.id().with(("proc-head", i)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            click = Some(key);
+        }
+        let color = ui.visuals().strong_text_color();
+        paint_cell(ui, rect, header_label(label, key, st), &font, color, false);
+    }
+    ui.painter()
+        .rect_stroke(head, 0.0, border, egui::StrokeKind::Inside);
+
     st.on_screen.clear();
-
     egui::ScrollArea::vertical()
         .id_salt("proc_body")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Reserve a shape slot BEFORE the grid so the selection fill,
-            // known only after layout, is painted underneath the row text.
-            let sel_slot = ui.painter().add(egui::Shape::Noop);
-            egui::Grid::new("proc_grid")
-                .num_columns(5)
-                .spacing([0.0, 0.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    // ---- header cells (fixed-width monospace, clickable) ----
-                    let cells: [(String, SortKey); 5] = [
-                        (
-                            pads(header_label("pid", SortKey::Pid, st), PID_W),
-                            SortKey::Pid,
-                        ),
-                        (
-                            pads(header_label("name", SortKey::Name, st), NAME_W),
-                            SortKey::Name,
-                        ),
-                        (
-                            pads(header_label("cpu%", SortKey::Cpu, st), CPU_W),
-                            SortKey::Cpu,
-                        ),
-                        (
-                            pads(header_label("mem", SortKey::Mem, st), MEM_W),
-                            SortKey::Mem,
-                        ),
-                        (
-                            pads(header_label("user", SortKey::User, st), USER_W),
-                            SortKey::User,
-                        ),
-                    ];
-                    for (txt, key) in cells {
-                        ui.horizontal(|ui| {
-                            ui.add_space(CELL_PAD.x);
-                            let resp = ui.add(
-                                egui::Label::new(egui::RichText::new(txt).monospace().strong())
-                                    .sense(egui::Sense::click()),
-                            );
-                            if resp.clicked() {
-                                click = Some(key);
-                            }
-                        });
-                    }
-                    rows_rects.push(ui.min_rect());
-                    ui.end_row();
-
-                    // ---- body rows ----
-                    for tr in &display {
-                        let r = &rows[tr.row];
-                        let pid = r.proc.pid;
-                        let name = r.proc.display_name();
-                        let indent = if tr.depth > 0 {
-                            format!("{}└ ", "  ".repeat(tr.depth.min(16)))
-                        } else {
-                            String::new()
-                        };
-                        let cpu = r
-                            .cpu
-                            .map(|c| format!("{c:.1}"))
-                            .unwrap_or_else(|| "-".into());
-                        // unknown name: show the numeric uid, not a blank
-                        let user = match (&r.proc.user, r.proc.uid) {
-                            (Some(u), _) => u.clone(),
-                            (None, Some(uid)) => uid.to_string(),
-                            (None, None) => "-".into(),
-                        };
-
-                        // Cells are plain, non-selectable labels; the whole
-                        // row is ONE click target (below) so a click or
-                        // right-click anywhere on it selects / opens the menu.
-                        let color = row_color(r.proc.state);
-                        let cell = |ui: &mut egui::Ui, text: String| {
-                            ui.horizontal(|ui| {
-                                ui.add_space(CELL_PAD.x);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(text).monospace().color(color),
-                                    )
-                                    .selectable(false),
-                                );
-                            })
-                            .response
-                            .rect
-                        };
-                        let first = cell(ui, pads_left(pid.to_string(), PID_W));
-                        cell(ui, pads(format!("{indent}{name}"), NAME_W));
-                        cell(ui, pads_left(cpu, CPU_W));
-                        cell(ui, pads_left(mem_h(r.proc.rss_bytes), MEM_W));
-                        let last = cell(ui, pads(user, USER_W));
-                        let row_rect = first.union(last);
-                        // id keyed by process identity, not layout position,
-                        // so an open menu survives the table re-sorting
-                        let resp = ui.interact(
-                            row_rect,
-                            egui::Id::new(("proc-row", pid, r.proc.starttime)),
-                            egui::Sense::click(),
-                        );
-                        if st.selected == Some(pid) {
-                            sel_row = Some(rows_rects.len());
-                        }
-                        rows_rects.push(row_rect);
-                        if ui.clip_rect().intersects(row_rect) {
-                            st.on_screen.push(pid);
-                        }
-
-                        if resp.clicked() {
-                            clicked_pid = Some(pid);
-                        } else if resp.secondary_clicked() {
-                            clicked_pid = Some(pid);
-                            st.confirm_kill = None; // fresh menu, fresh confirm
-                        }
-                        // close on outside clicks only: items close the menu
-                        // themselves, and "Force kill" must stay open for its
-                        // confirm click
-                        egui::Popup::context_menu(&resp)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .show(|ui| row_menu(ui, r, st));
-                        // follow mode: keep the selected row centered as the
-                        // list re-sorts under us (egui scrolls it into view)
-                        if st.follow && st.selected == Some(pid) {
-                            resp.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        ui.end_row();
+            for (n, tr) in display.iter().enumerate() {
+                let r = &rows[tr.row];
+                let pid = r.proc.pid;
+                let (_, row) = ui.allocate_space(egui::vec2(table_w, row_h));
+                // One click target per row, so a click or right-click
+                // anywhere on it selects / opens the menu. The id is keyed
+                // by process identity, not layout position, so an open
+                // menu survives the table re-sorting.
+                let resp = ui.interact(
+                    row,
+                    egui::Id::new(("proc-row", pid, r.proc.starttime)),
+                    egui::Sense::click(),
+                );
+                if resp.clicked() {
+                    clicked_pid = Some(pid);
+                } else if resp.secondary_clicked() {
+                    clicked_pid = Some(pid);
+                    st.confirm_kill = None; // fresh menu, fresh confirm
+                }
+                // close on outside clicks only: items close the menu
+                // themselves, and "Force kill" must stay open for its
+                // confirm click
+                egui::Popup::context_menu(&resp)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| row_menu(ui, r, st));
+                // follow mode: keep the selected row centered as the
+                // list re-sorts under us (egui scrolls it into view)
+                if st.follow && st.selected == Some(pid) {
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
+                if !ui.clip_rect().intersects(row) {
+                    continue;
+                }
+                st.on_screen.push(pid);
+                draw_row(ui, row, &widths, r, tr.depth, &resp, {
+                    if st.selected == Some(pid) {
+                        Some(ui.visuals().selection.bg_fill)
+                    } else {
+                        (n % 2 == 1).then_some(ui.visuals().faint_bg_color)
                     }
                 });
-
-            // Selection fill goes into the reserved slot (under the text);
-            // row borders are thin strokes and can sit on top.
-            let painter = ui.painter();
-            if let Some(i) = sel_row {
-                painter.set(
-                    sel_slot,
-                    egui::epaint::RectShape::filled(rows_rects[i], 0.0, sel_bg),
-                );
-            }
-            for rect in &rows_rects {
-                painter.rect_stroke(*rect, 0.0, border_stroke, egui::StrokeKind::Inside);
+                ui.painter()
+                    .rect_stroke(row, 0.0, border, egui::StrokeKind::Inside);
             }
         });
 
@@ -349,6 +314,62 @@ pub fn processes_table_ui(ui: &mut egui::Ui, s: &Snapshot, st: &mut ProcTableSta
     }
 }
 
+fn draw_row(
+    ui: &egui::Ui,
+    row: egui::Rect,
+    widths: &Widths,
+    r: &Row,
+    depth: usize,
+    resp: &egui::Response,
+    fill: Option<egui::Color32>,
+) {
+    if let Some(c) = fill {
+        ui.painter().rect_filled(row, 0.0, c);
+    }
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let color = row_color(ui.visuals(), r.proc.state);
+    for (i, rect) in cells(row, widths) {
+        let text = match COLUMNS[i].1 {
+            SortKey::Pid => r.proc.pid.to_string(),
+            SortKey::Name if depth > 0 => {
+                format!("{}└ {}", "  ".repeat(depth.min(16)), r.proc.display_name())
+            }
+            SortKey::Name => r.proc.display_name(),
+            SortKey::Cpu => r.cpu.map_or("-".into(), |c| format!("{c:.1}")),
+            SortKey::Mem => mem_h(r.proc.rss_bytes),
+            // unknown name: show the numeric uid, not a blank
+            SortKey::User => match (&r.proc.user, r.proc.uid) {
+                (Some(u), _) => u.clone(),
+                (None, Some(uid)) => uid.to_string(),
+                (None, None) => "-".into(),
+            },
+            // more characters than fit, so a cut one is marked as cut
+            SortKey::Command => r
+                .proc
+                .display_command((rect.width() / 2.0) as usize)
+                .unwrap_or_default(),
+            SortKey::Threads => r.proc.threads.to_string(),
+        };
+        let right = matches!(COLUMNS[i].1, SortKey::Pid | SortKey::Cpu | SortKey::Mem);
+        let cut = paint_cell(ui, rect, text, &font, color, right);
+        let hovered = resp.hover_pos().is_some_and(|p| rect.contains(p));
+        if cut && hovered && !egui::Popup::is_any_open(ui.ctx()) {
+            let full = match COLUMNS[i].1 {
+                SortKey::Command => r.proc.display_command(2000),
+                SortKey::Name => Some(r.proc.display_name()),
+                SortKey::User => r.proc.user.clone(),
+                _ => None,
+            };
+            if let Some(full) = full {
+                resp.clone().on_hover_ui_at_pointer(|ui| {
+                    ui.set_max_width(600.0);
+                    ui.label(egui::RichText::new(full).monospace());
+                });
+            }
+        }
+    }
+}
+
 fn mem_h(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * MIB;
@@ -361,23 +382,15 @@ fn mem_h(bytes: u64) -> String {
     }
 }
 
-/// Truncate to `n` chars without splitting a UTF-8 boundary.
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        let cut: String = s.chars().take(n.saturating_sub(1)).collect();
-        format!("{cut}…")
-    }
-}
-
-/// Row text color by process state: zombies red, stopped amber, else
-/// inherited (returns None so the caller uses the theme default).
-fn row_color(state: char) -> egui::Color32 {
-    match state {
-        'Z' | 'X' => egui::Color32::from_rgb(220, 90, 90),
-        'T' => egui::Color32::from_rgb(230, 176, 90),
-        _ => egui::Color32::from_rgb(200, 200, 200),
+/// Row text color by process state: zombies red, stopped amber.
+fn row_color(v: &egui::Visuals, state: char) -> egui::Color32 {
+    match (state, v.dark_mode) {
+        ('Z' | 'X', true) => egui::Color32::from_rgb(220, 90, 90),
+        ('Z' | 'X', false) => egui::Color32::from_rgb(180, 40, 40),
+        ('T', true) => egui::Color32::from_rgb(230, 176, 90),
+        ('T', false) => egui::Color32::from_rgb(150, 95, 0),
+        (_, true) => egui::Color32::from_rgb(200, 200, 200),
+        (_, false) => v.text_color(),
     }
 }
 
@@ -450,5 +463,31 @@ fn row_menu(ui: &mut egui::Ui, r: &Row, st: &mut ProcTableState) {
     {
         st.pending_action = Some(ProcAction::CopyCmdline(cmdline));
         ui.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_fill_the_window_and_drop_the_least_useful_first() {
+        let sum = |w: Widths| w.iter().sum::<f32>();
+        for tree in [false, true] {
+            for px in (300..4000).step_by(7) {
+                let w = column_widths(px as f32, 7.0, tree);
+                assert!((sum(w) - px as f32).abs() < 0.01, "{px}: {w:?}");
+            }
+        }
+        let shown = |px| column_widths(px, 7.0, false).map(|w| w > 0.0);
+        assert_eq!(shown(1000.0), [true; 6]);
+        assert_eq!(shown(440.0), [true, true, true, true, false, true]);
+        assert_eq!(shown(320.0), [true, true, true, true, false, false]);
+        // extra width goes to the command, not the name
+        let (a, b) = (
+            column_widths(1400.0, 7.0, false),
+            column_widths(2400.0, 7.0, false),
+        );
+        assert_eq!((a[1], b[5] - a[5]), (b[1], 1000.0));
     }
 }

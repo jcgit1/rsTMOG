@@ -15,7 +15,7 @@ pub struct Settings {
     pub theme: String,
     /// sampling cadence: 500 | 1000 | 2000 ms
     pub refresh_ms: u32,
-    /// process table sort: pid|name|cpu|mem|user|threads
+    /// process table sort: pid|name|cpu|mem|user|threads|command
     pub proc_sort: String,
     pub proc_sort_desc: bool,
     pub proc_tree: bool,
@@ -186,7 +186,7 @@ pub fn normalize(s: &mut Settings) {
         701..=1500 => 1000,
         _ => 2000,
     };
-    const SORTS: [&str; 6] = ["pid", "name", "cpu", "mem", "user", "threads"];
+    const SORTS: [&str; 7] = ["pid", "name", "cpu", "mem", "user", "threads", "command"];
     if !SORTS.contains(&s.proc_sort.as_str()) {
         s.proc_sort = "cpu".into();
     }

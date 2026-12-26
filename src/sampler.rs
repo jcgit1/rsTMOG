@@ -169,6 +169,9 @@ pub fn row_every() -> u64 {
 
 /// Max pids enriched per tick (slow tier batch cap).
 const DETAIL_BATCH: usize = 25;
+/// Rows given their first command line per tick. It is one small file each,
+/// and a tall window shows more rows than a batch.
+const CMDLINE_BATCH: usize = 200;
 
 impl Sampler {
     pub fn new() -> Self {
@@ -461,6 +464,23 @@ impl Sampler {
                 }
             }
             self.detail_cursor = (start + take) % n;
+            let wanted: std::collections::HashSet<u32> = self.detail_pids.iter().copied().collect();
+            let missing = self
+                .snapshot
+                .procs
+                .iter_mut()
+                .map(|r| &mut r.proc)
+                .filter(|p| {
+                    p.cmdline.is_empty()
+                        && !p.kthread
+                        && !"ZX".contains(p.state)
+                        && wanted.contains(&p.pid)
+                });
+            for p in missing.take(CMDLINE_BATCH) {
+                if let Ok(b) = std::fs::read(root.join(format!("proc/{}/cmdline", p.pid))) {
+                    p.cmdline = tmog_core::process::parse_cmdline(&b);
+                }
+            }
             if !self.detail_requested {
                 self.detail_pids.clear(); // the GUI stopped asking
             }
@@ -850,6 +870,21 @@ mod tests {
             })
             .collect();
         assert!(missed.is_empty(), "never enriched: {missed:?}");
+    }
+
+    #[test]
+    fn a_tall_window_gets_its_command_lines_in_one_tick() {
+        let mut s = Sampler::new();
+        s.tick();
+        let pids: Vec<u32> = s.snapshot.procs.iter().map(|r| r.proc.pid).collect();
+        let me = std::process::id();
+        // put this process past the batch
+        let mut pids: Vec<u32> = pids.into_iter().filter(|p| *p != me).take(80).collect();
+        pids.push(me);
+        s.request_detail(&pids);
+        s.tick();
+        let mine = s.snapshot.procs.iter().find(|r| r.proc.pid == me).unwrap();
+        assert!(!mine.proc.cmdline.is_empty());
     }
 
     #[test]

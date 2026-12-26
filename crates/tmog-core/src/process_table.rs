@@ -32,6 +32,7 @@ pub enum SortKey {
     Mem,
     User,
     Threads,
+    Command,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -108,6 +109,13 @@ pub fn sort_rows(rows: &mut [Row], key: SortKey, dir: SortDir) {
                 (None, None) => Ordering::Equal,
             },
             SortKey::Threads => a.proc.threads.cmp(&b.proc.threads),
+            // rows without a command line go last in both directions
+            SortKey::Command => match (a.proc.cmdline.is_empty(), b.proc.cmdline.is_empty()) {
+                (false, false) => a.proc.cmdline.cmp(&b.proc.cmdline),
+                (false, true) => return Ordering::Less,
+                (true, false) => return Ordering::Greater,
+                (true, true) => Ordering::Equal,
+            },
         };
         let ord = match dir {
             SortDir::Asc => ord,

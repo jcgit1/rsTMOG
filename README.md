@@ -18,7 +18,7 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
   (per-device read/write rate graphs + identity, capacity and free space,
   disk tools), Network (per-iface
   rx/tx graphs, totals, speed/MAC), Thermals (CPU trend + grouped hwmon
-  sensors), Processes (sortable/filterable table, tree view, follow mode,
+  sensors), Processes (sortable/filterable table with command lines, tree view, follow mode,
   right-click End/Force-kill/Suspend/priority/memory dump/Copy-cmdline), System.
 - **Disk tools**: filesystem scan, fragmentation check, a map and lookup of
   what each block is used for, and bad-block reporting in plain words. See
