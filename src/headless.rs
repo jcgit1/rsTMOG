@@ -157,7 +157,8 @@ fn raster_tri(
         .max(v[1].pos.x)
         .max(v[2].pos.x)
         .min(clip.max.x)
-        .min(w as f32) as i32;
+        .min(w as f32)
+        .ceil() as i32;
     let min_y = v[0]
         .pos
         .y
@@ -171,7 +172,8 @@ fn raster_tri(
         .max(v[1].pos.y)
         .max(v[2].pos.y)
         .min(clip.max.y)
-        .min(h as f32) as i32;
+        .min(h as f32)
+        .ceil() as i32;
     if min_x >= max_x || min_y >= max_y {
         return;
     }

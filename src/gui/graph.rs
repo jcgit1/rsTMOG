@@ -110,6 +110,8 @@ pub struct GraphModel {
     /// unit suffix for rate-mode axis labels (e.g. " °C"). Empty by
     /// default so CPU/disk/net graphs keep their bare numbers.
     pub unit: String,
+    /// Axis values are bytes per second; label them as KB/s, MB/s, GB/s.
+    pub bytes_per_sec: bool,
     /// Some((min, max)) overrides the autoscale follower entirely: the
     /// y-axis spans exactly this band (used for temperature, where a
     /// peak-hold 0..peak axis crushes a 58-64 °C swing into a flat
@@ -131,6 +133,7 @@ impl GraphModel {
             scale: ScaleFollower::new(floor, 0.1),
             percent_mode,
             unit: String::new(),
+            bytes_per_sec: false,
             band: None,
         }
     }
@@ -160,6 +163,14 @@ impl GraphModel {
             self.newest_tick.saturating_sub(self.window as u64),
             self.newest_tick,
         )
+    }
+
+    fn axis_label(&self, value: f64) -> String {
+        if self.bytes_per_sec {
+            fmt_bytes_per_sec(value)
+        } else {
+            format!("{value:.0}{}", self.unit)
+        }
     }
 
     /// Paint into `rect`: quarter grid, then each trace as a polyline with
@@ -200,11 +211,11 @@ impl GraphModel {
             let label = if self.percent_mode {
                 Some(format!("{:.0}", f * 100.0_f32))
             } else if i == lines {
-                Some(format!("{:.0}{}", y_base + y_max, self.unit))
+                Some(self.axis_label(y_base + y_max))
             } else if i == 2 {
-                Some(format!("{:.0}{}", y_base + y_max / 2.0, self.unit))
+                Some(self.axis_label(y_base + y_max / 2.0))
             } else if i == 0 {
-                Some(format!("{:.0}{}", y_base, self.unit))
+                Some(self.axis_label(y_base))
             } else {
                 None
             };
@@ -238,14 +249,10 @@ impl GraphModel {
                 .map(|(t, v)| window_to_ui(rect, *t, *v - y_base, ticks, y_max))
                 .collect();
             if pts.len() >= 2 {
-                // fill under the line
-                let mut poly = pts.clone();
-                poly.push(egui::pos2(pts.last().unwrap().x, rect.bottom()));
-                poly.push(egui::pos2(pts[0].x, rect.bottom()));
-                painter.add(egui::Shape::convex_polygon(
-                    poly,
+                painter.add(area_under(
+                    &pts,
+                    rect.bottom(),
                     tr.color.linear_multiply(0.16),
-                    egui::Stroke::NONE,
                 ));
                 // trace line as filled quad segments (not a stroked
                 // Shape::line): stroked paths tessellate to feather-AA
@@ -271,6 +278,38 @@ impl GraphModel {
                 }
             }
         }
+    }
+}
+
+/// Fill between a trace and the baseline. The area under a spiky line is
+/// concave, and `Shape::convex_polygon` fans it from the first point, which
+/// painted wedges above the trace. One strip of quads follows the line.
+fn area_under(pts: &[egui::Pos2], bottom: f32, color: egui::Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    for p in pts {
+        mesh.colored_vertex(*p, color);
+        mesh.colored_vertex(egui::pos2(p.x, bottom), color);
+    }
+    for i in 0..pts.len().saturating_sub(1) as u32 {
+        let (top, base) = (i * 2, i * 2 + 1);
+        mesh.add_triangle(top, base, top + 2);
+        mesh.add_triangle(base, base + 2, top + 2);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+fn fmt_bytes_per_sec(v: f64) -> String {
+    let (scaled, unit) = match v {
+        v if v >= 1e9 => (v / 1e9, "GB/s"),
+        v if v >= 1e6 => (v / 1e6, "MB/s"),
+        v if v >= 1e3 => (v / 1e3, "KB/s"),
+        v if v > 0.0 => (v, "B/s"),
+        _ => return "0".into(),
+    };
+    if scaled < 10.0 && unit != "B/s" {
+        format!("{scaled:.1} {unit}")
+    } else {
+        format!("{scaled:.0} {unit}")
     }
 }
 
@@ -302,6 +341,47 @@ mod tests {
         // out-of-range clamps
         let p = window_to_ui(rect, 5, 999.0, (10, 20), 100.0);
         assert_eq!((p.x, p.y), (0.0, 0.0));
+    }
+
+    /// A spike must not shade anything above the line between its
+    /// neighbours: the old fan fill reached from the spike to the far left.
+    #[test]
+    fn fill_stays_under_a_spiky_trace() {
+        let ys = [100.0, 100.0, 100.0, 10.0, 100.0, 100.0, 40.0, 100.0];
+        let pts: Vec<egui::Pos2> = ys
+            .iter()
+            .enumerate()
+            .map(|(i, y)| egui::pos2(i as f32 * 10.0, *y))
+            .collect();
+        let egui::Shape::Mesh(mesh) = area_under(&pts, 100.0, egui::Color32::WHITE) else {
+            panic!("expected a mesh");
+        };
+        let line_y = |x: f32| {
+            let i = ((x / 10.0) as usize).min(pts.len() - 2);
+            let f = (x - pts[i].x) / 10.0;
+            pts[i].y + f * (pts[i + 1].y - pts[i].y)
+        };
+        let mut area = 0.0;
+        for tri in mesh.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[tri[k] as usize].pos);
+            area += ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0;
+            let mid = egui::pos2((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
+            assert!(
+                mid.y >= line_y(mid.x) - 1e-3,
+                "filled above the line at {mid:?}"
+            );
+        }
+        // two triangles: 20 wide by 90 and by 60
+        assert!((area - 1500.0).abs() < 0.1, "area {area}");
+    }
+
+    #[test]
+    fn byte_rates_get_units() {
+        assert_eq!(fmt_bytes_per_sec(0.0), "0");
+        assert_eq!(fmt_bytes_per_sec(500.0), "500 B/s");
+        assert_eq!(fmt_bytes_per_sec(1_000.0), "1.0 KB/s");
+        assert_eq!(fmt_bytes_per_sec(298_704.0), "299 KB/s");
+        assert_eq!(fmt_bytes_per_sec(3_400_000_000.0), "3.4 GB/s");
     }
 
     #[test]

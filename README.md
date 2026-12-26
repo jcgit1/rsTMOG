@@ -167,8 +167,9 @@ rstmog --version
 
 Read and write rates come from `/proc/diskstats`. The model and SSD/HDD
 flag come from a couple of files under `/sys/class/block`. Those files
-are not laid out the same way on every kernel: a LUKS root is a mapper
-name, and a partition often has no model or rotational file of its own.
+are not laid out the same way on every kernel. A LUKS or LVM root is
+followed down to the disk it sits on, and a partition is listed under its
+disk, which is where sysfs keeps the model and type.
 When a machine shows dashes or `?` for a disk, send that person
 [packaging/disk-report-kit/rstmog-disk-report-kit.tar.gz](packaging/disk-report-kit/rstmog-disk-report-kit.tar.gz).
 The steps inside it are written for someone who does not use a terminal
