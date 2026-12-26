@@ -3,6 +3,8 @@
 
 pub mod disk_tools;
 pub mod graph;
+pub mod inode_watch;
+pub mod mem_dump;
 pub mod pages;
 pub mod proc_table;
 
@@ -44,6 +46,10 @@ pub struct App {
     cpu_core_panel: Option<usize>,
     /// Disks page: the Tools window and any check it is running
     disk_tools: disk_tools::DiskTools,
+    /// memory dump window and the dump it is making
+    mem_dump: mem_dump::MemDump,
+    /// low-inode checks and the window that reports them
+    inode_watch: inode_watch::InodeWatch,
     /// last settings-save failure; shown until a later save succeeds
     settings_error: Option<String>,
     timer_started: bool,
@@ -81,6 +87,8 @@ impl App {
             show_settings: false,
             cpu_core_panel: None,
             disk_tools: disk_tools::DiskTools::default(),
+            inode_watch: inode_watch::InodeWatch::default(),
+            mem_dump: mem_dump::MemDump::default(),
             settings_error: None,
             timer_started: false,
             action_tx,
@@ -152,6 +160,8 @@ impl App {
             show_settings: false,
             cpu_core_panel: None,
             disk_tools: disk_tools::DiskTools::default(),
+            inode_watch: inode_watch::InodeWatch::default(),
+            mem_dump: mem_dump::MemDump::default(),
             settings_error: None,
             timer_started: false,
             action_tx,
@@ -352,6 +362,9 @@ impl eframe::App for App {
                         persist_now = true;
                     }
                     ui.separator();
+                    let now = inode_watch::unix_now();
+                    persist_now |= self.inode_watch.settings_ui(ui, &mut self.settings, now);
+                    ui.separator();
                     if ui.button("Save now").clicked() {
                         persist_now = true;
                     }
@@ -458,6 +471,16 @@ impl eframe::App for App {
             self.render_central(ui, &snap_arc, self.page);
         });
         self.disk_tools.window(ctx);
+        self.mem_dump.window(ctx);
+        self.inode_watch.poll(ctx);
+        let now = inode_watch::unix_now();
+        if self.inode_watch.modal(ctx, &mut self.settings, now)
+            && let Err(e) =
+                tmog_core::settings::save(&tmog_core::settings::default_path(), &self.settings)
+        {
+            self.toast = Some((format!("settings save failed: {e}"), Self::toast_deadline()));
+            self.settings_error = Some(e);
+        }
 
         // slow tier: enrich what the table actually drew (selection first).
         // A cmdline filter or a name sort also walks the rest, because
@@ -542,6 +565,13 @@ impl App {
                 self.clipboard_text = Some(cmd.clone());
                 return;
             }
+            proc_table::ProcAction::MemoryDump(r) => {
+                if !self.mem_dump.open(r.clone()) {
+                    let msg = "failed: another memory dump is running".to_string();
+                    self.toast = Some((msg, Self::toast_deadline()));
+                }
+                return;
+            }
         };
         if let Some(res) = inline {
             self.report_action(&a, res.ok, res.errno);
@@ -581,7 +611,9 @@ impl App {
             proc_table::ProcAction::Suspend(t) => format!("suspend {}", t.pid),
             proc_table::ProcAction::Resume(t) => format!("resume {}", t.pid),
             proc_table::ProcAction::SetNice(t, n) => format!("set priority {}→{n}", t.pid),
-            proc_table::ProcAction::CopyCmdline(_) => return,
+            proc_table::ProcAction::CopyCmdline(_) | proc_table::ProcAction::MemoryDump(_) => {
+                return;
+            }
         };
         let msg = if ok {
             format!("{what} ok")

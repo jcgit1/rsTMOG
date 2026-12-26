@@ -16,6 +16,8 @@ pub mod gpu;
 pub mod hwmon;
 pub mod linux;
 pub mod loadavg;
+#[cfg(target_os = "linux")]
+pub mod memdump;
 pub mod meminfo;
 pub mod netdev;
 pub mod platform;

@@ -61,3 +61,14 @@ its own `PATH` and calls only report-only tool modes;
 `tests/disktools_images.rs` checks that the images are byte-identical
 afterwards. Closing the pipe stops the running tool, so cancelling a check or
 quitting the app leaves nothing running as root.
+
+## Memory dumps
+
+A dump runs `gdb` through the same constant-script path
+(`crates/tmog-core/src/memdump.rs`). The app creates the output file itself,
+owner-only, and root writes to that open file through `/proc/<app>/fd/<n>`,
+so root never opens a path another program could swap. The file has no name
+until the dump is complete, so quitting midway leaves nothing on disk. gdb is told not to
+load init files, auto-load scripts or symbols, or to contact debuginfod. The
+pid is checked against the start time of the process that was clicked, and a
+process left stopped by a cancelled dump is resumed.

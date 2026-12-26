@@ -13,6 +13,7 @@ pub mod run;
 pub mod scan;
 pub mod space;
 pub mod volumes;
+pub mod watch;
 
 pub use volumes::{FsKind, Volume};
 
