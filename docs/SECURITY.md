@@ -34,6 +34,15 @@ from the ksni tray, and `ttf-parser` from egui.
 Fixed: `cargo update -p async-executor` → 1.14.1 (2026-11-05); the
 committed `Cargo.lock` now pins it.
 
+## Yanked: serde 1.0.229, pin-project-lite 0.2.17, owned_ttf_parser 0.25.1
+
+Fixed 2026-12-26 by moving `Cargo.lock` to serde 1.0.230 (with serde_core
+and serde_derive), pin-project-lite 0.2.19 and owned_ttf_parser 0.25.3.
+The last one needs ab_glyph 0.2.33 with it: 0.2.32 allows it but does not
+compile against it.
+`cargo audit` then lists no yanked crates; only the unmaintained ones above
+remain.
+
 ## Release build tools
 
 linuxdeploy, appimagetool and the AppImage runtime are pinned to tagged
