@@ -413,12 +413,14 @@ fn private_temp_dir(prefix: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    // std::env::args() panics on an argument that is not UTF-8
+    let mut args = std::env::args_os().skip(1);
+    let word = |a: Option<std::ffi::OsString>| a.map(|a| a.to_string_lossy().into_owned());
+    match word(args.next()).as_deref() {
         Some("--version") => print_version(),
         Some("--self-test") => std::process::exit(self_test()),
         Some("--capture") => {
-            let name = args.next();
+            let name = word(args.next());
             let page = match name.as_deref() {
                 None | Some("summary") => gui::Page::Summary,
                 Some("cpu") => gui::Page::Cpu,
@@ -507,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             println!("smoke PASSED ({} pages)", pages.len());
         }
         Some("--bench-tick") => {
-            let n: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(20);
+            let n: u64 = word(args.next()).and_then(|v| v.parse().ok()).unwrap_or(20);
             let mut s = sampler::Sampler::new();
             s.tick();
             let mut worst = 0f64;

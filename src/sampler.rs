@@ -180,7 +180,7 @@ impl Sampler {
 
     /// Fixture-root constructor (tests / self-checks against trees).
     pub fn with_root(root: PathBuf) -> Self {
-        let passwd = std::fs::read_to_string(root.join("etc/passwd"))
+        let passwd = tmog_core::fs::read_to_string(&root.join("etc/passwd"))
             .map(|s| tmog_core::process::parse_passwd(&s))
             .unwrap_or_default();
         Sampler {

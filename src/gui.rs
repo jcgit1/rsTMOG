@@ -663,6 +663,7 @@ pub fn run() -> anyhow::Result<()> {
     // Single instance: one window per session. A second launch focuses the
     // running one (SIGUSR1 → its repaint loop shows/focuses the window)
     // and exits — no new process, no extra sampler thread.
+    crate::single::install_surface_handler();
     let lock = crate::single::lock_path().map(|p| crate::single::acquire(&p));
     let _lock = match lock {
         Some(crate::single::Acquisition::Acquired(l)) => Some(l),
@@ -674,13 +675,13 @@ pub fn run() -> anyhow::Result<()> {
             eprintln!("rstmog: cannot use the session lock ({e}); starting without it");
             None
         }
-        Some(crate::single::Acquisition::Running { holder_pid }) => {
-            match holder_pid {
-                Some(pid) if crate::single::request_surface(pid) => {
+        Some(crate::single::Acquisition::Running { holder }) => {
+            match holder {
+                Some((pid, born)) if crate::single::request_surface(pid, born) => {
                     // the running instance surfaces its window; we are done
                     return Ok(());
                 }
-                Some(pid) => {
+                Some((pid, _)) => {
                     eprintln!("rstmog: already running (pid {pid}) but could not focus it");
                     return Ok(());
                 }
@@ -711,8 +712,6 @@ pub fn run() -> anyhow::Result<()> {
         // The window runs the same App (and its one sampler thread) that
         // supplied the icon theme above.
         Box::new(move |_cc| {
-            // Second-instance focus pings land here (see single.rs).
-            crate::single::install_surface_handler();
             // System tray with Open / refresh-rate / Quit menu. Best-effort:
             // platforms without a tray (some Wayland setups) continue without.
             let tray = crate::traythread::spawn("dark", "rsTMOG", 1000);

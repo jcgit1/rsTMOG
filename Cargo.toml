@@ -22,7 +22,7 @@ wgpu = { version = "27", default-features = false, features = ["vulkan", "gles"]
 
 # Icons: window/tray icon from assets/icons (package README guidance)
 image = { version = "0.25", default-features = false, features = ["png"] }
-dark-light = "2"
+dark-light = "3"
 # System tray. Linux uses KSNI (StatusNotifier over D-Bus) so the build
 # does not link GTK or the unsound glib 0.18 crate. libxdo stays off:
 # the tray menu uses no accelerators. Windows uses Shell_NotifyIcon.
@@ -33,11 +33,7 @@ anyhow = "1"
 crossbeam-channel = "0.5"
 # signal handler setup (already in the tree through winit and others)
 libc = "0.2"
-thiserror = "2"
 tmog-core = { path = "crates/tmog-core" }
-
-[dev-dependencies]
-insta = "1"
 
 [profile.release]
 lto = "thin"

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 if ! docker info >/dev/null 2>&1; then
-    echo "docker is not usable from this account. The release workflow builds on GitHub's Ubuntu 22.04 runner instead." >&2
+    echo "docker is not usable from this account; the release AppImage has to be built in the Ubuntu 22.04 container." >&2
     exit 1
 fi
 mkdir -p packaging/appimage/dist

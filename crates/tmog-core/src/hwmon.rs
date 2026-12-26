@@ -135,10 +135,7 @@ pub fn select_cpu_temp(readings: &[Reading]) -> Option<&Reading> {
             r.kind == SensorKind::Temp && r.chip == "coretemp" && r.label.starts_with("Core")
         })
         .collect();
-    if let Some(m) = cores
-        .iter()
-        .max_by(|a, b| a.value.partial_cmp(&b.value).unwrap())
-    {
+    if let Some(m) = cores.iter().max_by(|a, b| a.value.total_cmp(&b.value)) {
         return Some(m);
     }
     readings

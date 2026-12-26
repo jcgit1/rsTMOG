@@ -31,9 +31,9 @@ pub fn parse_diskstats_line(line: &str) -> Option<DiskCounters> {
     Some(DiskCounters {
         name: f[2].to_string(),
         reads: n(3),
-        read_bytes: n(5) * 512,
+        read_bytes: n(5).saturating_mul(512),
         writes: n(7),
-        write_bytes: n(9) * 512,
+        write_bytes: n(9).saturating_mul(512),
         busy_ms: n(12),
     })
 }

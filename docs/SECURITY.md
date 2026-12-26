@@ -17,17 +17,18 @@ patched 0.18.x exists, and `gtk` 0.18 cannot take `glib` 0.20, so the
 upgrade path was to leave that stack. `deny.toml` no longer ignores the
 advisory.
 
-## Unmaintained (warnings) — async-std / zbus / zvariant chains
+## Unmaintained (warnings) — ttf-parser, zbus / zvariant
 
-`async-std` (discontinued), `pin-utils`, `proc-macro-error`, `ttf-parser`,
-`zbus_names`, `zvariant`, `zvariant_derive` carry unmaintained advisories.
-The zbus/zvariant/async-std chains come transitively from `dark-light`
-(OS dark-mode detection). `cargo audit` treats unmaintained as warnings;
+`ttf-parser`, `zbus_names`, `zvariant` and `zvariant_derive` carry
+unmaintained advisories. `ttf-parser` comes from egui; the other three come
+with `zbus`, which the tray (ksni) and `dark-light` (OS dark-mode detection)
+use to talk to the desktop. `cargo audit` treats unmaintained as warnings;
 `deny.toml` sets `unmaintained = "workspace"`, so `cargo deny check` fails
 only if a *direct* dependency becomes unmaintained (vulnerabilities always
-fail). Nothing actionable without replacing `dark-light` (its 3.0 still
-depends on `zbus`, though it drops async-std); the zbus chain also comes
-from the ksni tray, and `ttf-parser` from egui.
+fail). Nothing here can be dropped without giving up the tray or egui.
+
+Gone since 2026-12-26: `dark-light` 3 no longer uses `async-std`
+(discontinued), which also brought in `pin-utils`.
 
 ## Yanked: async-executor 1.14.0
 
@@ -50,9 +51,21 @@ releases and SHA-256 verified before they run
 (`packaging/appimage/tools.sh`); nothing is fetched from a `continuous`
 tag.
 
-## Release workflow
+## Releases
 
-`.github/workflows/appimage.yml` builds the tagged source (and refuses a
+Releases are built on the maintainer's machine with
+`packaging/appimage/build.sh`, in a container with the pinned tools above,
+and uploaded by hand with their `.sha256`. GitHub Actions is not used.
+
+Two workflow files remain in the repo for anyone who wants to build there.
+They differ in how far they trust the code they build:
+
+`.github/workflows/release.yml` (disabled on GitHub) runs on a version tag
+and does everything in one job, whose token may write releases. Checkout does
+not store that token and only the last step is given it, but there is no
+separate read-only build job.
+
+`.github/workflows/appimage.yml` (started by hand) builds the tagged source (and refuses a
 tag that doesn't match `Cargo.toml`) in a job with a read-only token that
 is not left in `.git/config`, so dependency build scripts can't write to
 the repo. A separate publish job, which runs no project code, attaches the

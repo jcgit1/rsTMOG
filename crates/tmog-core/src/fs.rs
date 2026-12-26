@@ -7,9 +7,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Read a whole file to a String (procfs/sysfs files are small; we do not
-/// stream them).
+/// stream them). Bytes that are not UTF-8 become U+FFFD: a process may put
+/// any bytes in its name, and must not vanish from the list by doing so.
 pub fn read_to_string(path: &Path) -> io::Result<String> {
-    std::fs::read_to_string(path)
+    let text = String::from_utf8(std::fs::read(path)?);
+    Ok(text.unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Resolve `rel` under `root` and read it. `root` is `/` in production and

@@ -144,19 +144,18 @@ BINDIR=$PWD/target/release bash packaging/install-desktop.sh
 
 ## Releasing
 
-Pushing a version tag builds the AppImage on GitHub's Ubuntu 22.04 runner
-and publishes it as a release (`.github/workflows/release.yml`):
+Releases are built locally, not by GitHub Actions:
 
 ```sh
-# 1. bump `version` in Cargo.toml (e.g. 0.2.1), merge to main
-# 2. tag that commit and push the tag
-git tag v0.2.1 && git push origin v0.2.1
+# 1. bump `version` in Cargo.toml (e.g. 0.2.1), run scripts/ci.sh, merge to main
+# 2. build the AppImage in the Ubuntu 22.04 container, into packaging/appimage/dist/
+bash packaging/appimage/build.sh
+# 3. check that it starts, then tag that commit and publish both files
+git tag -a v0.2.1 -m "rsTMOG 0.2.1" && git push origin v0.2.1
+gh release create v0.2.1 --verify-tag packaging/appimage/dist/rstmog-0.2.1-x86_64.AppImage*
 ```
 
-The workflow refuses a tag that doesn't match `Cargo.toml`, runs the tests,
-packages with the pinned, checksum-verified tools, and checks that the
-AppImage starts before publishing it with its `.sha256`. Update the version
-in the Install section above afterwards.
+Update the version in the Install section above afterwards.
 
 ## CLI
 
