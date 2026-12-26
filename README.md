@@ -31,6 +31,8 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
 - **Six themes** (dark + green/amber/blue phosphor + mono + light), live
   switching, persisted — with theme-aware window and tray icons.
 - **System tray**: Open / poll-rate (500/1000/2000 ms) / Quit.
+- **Status bar**: uptime, load, process count, GPU load and temperature, CPU
+  temperature. Right-click it to choose what it shows.
 - **Settings dialog**: theme, poll rate, process-table defaults; saved to
   TOML immediately.
 - **Headless mode**: `rstmog --capture <page> out.png` renders any page
