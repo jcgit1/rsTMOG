@@ -170,6 +170,9 @@ rstmog --version
 
 ## Disk tools
 
+Partitions appear under their disk as cards. With many drives, choose single
+lines or hide them under Settings, Disks.
+
 On the Disks page, the circled "i" on a disk's line shows its capacity and,
 for each filesystem, the free space and what is left for new files: inodes
 on ext4 and xfs, metadata space on btrfs, which has no set number of inodes.

@@ -10,16 +10,41 @@ fn fill(load: f64, threads: usize) -> f32 {
     (load / threads.max(1) as f64).clamp(0.0, 1.0) as f32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shade {
+    Normal,
+    High,
+    Over,
+}
+
+/// A small framed meter, `frac` of it filled.
+pub fn paint(ui: &egui::Ui, rect: egui::Rect, frac: f32, shade: Shade) {
+    let v = ui.visuals();
+    let color = match (shade, v.dark_mode) {
+        (Shade::Over, true) => egui::Color32::from_rgb(220, 90, 90),
+        (Shade::Over, false) => egui::Color32::from_rgb(180, 40, 40),
+        (Shade::High, true) => egui::Color32::from_rgb(230, 176, 90),
+        (Shade::High, false) => egui::Color32::from_rgb(170, 110, 0),
+        (Shade::Normal, true) => egui::Color32::from_rgb(90, 160, 230),
+        (Shade::Normal, false) => egui::Color32::from_rgb(30, 100, 180),
+    };
+    ui.painter().rect_filled(rect, 1.0, v.extreme_bg_color);
+    let mut bar = rect;
+    // anything above nothing shows at least a sliver
+    let w = rect.width() * frac;
+    bar.set_width(if frac > 0.0 { w.max(1.5) } else { 0.0 });
+    ui.painter().rect_filled(bar, 1.0, color);
+    let edge = egui::Stroke::new(1.0_f32, v.weak_text_color());
+    ui.painter()
+        .rect_stroke(rect, 1.0, edge, egui::StrokeKind::Outside);
+}
+
 /// Blue with room to spare, amber when nearly full, red when tasks wait.
-fn color(load: f64, threads: usize, dark: bool) -> egui::Color32 {
-    let per_thread = load / threads.max(1) as f64;
-    match (per_thread, dark) {
-        (p, true) if p > 1.0 => egui::Color32::from_rgb(220, 90, 90),
-        (p, false) if p > 1.0 => egui::Color32::from_rgb(180, 40, 40),
-        (p, true) if p >= 0.7 => egui::Color32::from_rgb(230, 176, 90),
-        (p, false) if p >= 0.7 => egui::Color32::from_rgb(170, 110, 0),
-        (_, true) => egui::Color32::from_rgb(90, 160, 230),
-        (_, false) => egui::Color32::from_rgb(30, 100, 180),
+fn shade(load: f64, threads: usize) -> Shade {
+    match load / threads.max(1) as f64 {
+        p if p > 1.0 => Shade::Over,
+        p if p >= 0.7 => Shade::High,
+        _ => Shade::Normal,
     }
 }
 
@@ -32,17 +57,7 @@ pub fn load_ui(ui: &mut egui::Ui, l: &LoadAvg, threads: usize) {
                 ui.add_space(3.0);
                 ui.label(egui::RichText::new(label).small().weak());
                 let (rect, _) = ui.allocate_exact_size(METER, egui::Sense::hover());
-                let v = ui.visuals();
-                ui.painter().rect_filled(rect, 1.0, v.extreme_bg_color);
-                let mut bar = rect;
-                // any load at all shows at least a sliver
-                let w = METER.x * fill(load, threads);
-                bar.set_width(if load > 0.0 { w.max(1.5) } else { 0.0 });
-                ui.painter()
-                    .rect_filled(bar, 1.0, color(load, threads, v.dark_mode));
-                let edge = egui::Stroke::new(1.0_f32, v.weak_text_color());
-                ui.painter()
-                    .rect_stroke(rect, 1.0, edge, egui::StrokeKind::Outside);
+                paint(ui, rect, fill(load, threads), shade(load, threads));
             }
         })
         .response;
@@ -74,11 +89,10 @@ mod tests {
         assert_eq!(fill(16.0, 32), 0.5);
         assert_eq!(fill(90.0, 32), 1.0);
         assert_eq!(fill(1.0, 0), 1.0); // thread count unknown
-        let c = |l| color(l, 32, true);
-        assert_eq!(c(1.0), c(20.0));
-        assert_ne!(c(20.0), c(24.0));
-        assert_eq!(c(24.0), c(32.0));
-        assert_ne!(c(32.0), c(33.0));
+        let c = |l| shade(l, 32);
+        assert_eq!([c(1.0), c(20.0)], [Shade::Normal; 2]);
+        assert_eq!([c(24.0), c(32.0)], [Shade::High; 2]);
+        assert_eq!(c(33.0), Shade::Over);
     }
 
     /// `RSTMOG_SHOTS=dir cargo test shots -- --ignored`

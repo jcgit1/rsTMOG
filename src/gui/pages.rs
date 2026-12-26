@@ -966,13 +966,30 @@ fn memory_stall_ui(
     );
 }
 
-pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot, tools: &mut super::disk_tools::DiskTools) {
+pub fn disks_ui(
+    ui: &mut egui::Ui,
+    s: &Snapshot,
+    tools: &mut super::disk_tools::DiskTools,
+    partitions: &super::partitions::Partitions,
+    layout: &str,
+) {
     ui.heading("Disks");
+    // before a long line can widen the page
+    let width = ui.available_width();
     // Per-disk sections in plain vertical layout (NOT a Grid): a graph
     // inside a grid cell only gets the column's natural width, which is
     // why the graphs used to render short.
-    for d in &s.disks {
-        if !tmog_core::diskstats::is_physical_candidate(&d.name) {
+    let shown: Vec<&tmog_core::diskstats::DiskCounters> = s
+        .disks
+        .iter()
+        .filter(|d| tmog_core::diskstats::is_physical_candidate(&d.name))
+        .collect();
+    let is_partition = |d: &tmog_core::diskstats::DiskCounters| {
+        s.disk_ids.get(&d.name).is_some_and(|i| i.partition)
+    };
+    for (i, d) in shown.iter().enumerate() {
+        // drawn with the disk listed above it
+        if is_partition(d) {
             continue;
         }
         let id = s
@@ -989,32 +1006,15 @@ pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot, tools: &mut super::disk_tools::
             .iter()
             .find(|(n, _)| *n == d.name)
             .and_then(|(_, u)| *u);
-        // A partition is part of the disk listed above it: one indented
-        // line of totals. Model, type and the graph belong to the disk.
-        if id.partition {
-            ui.horizontal(|ui| {
-                ui.add_space(18.0);
-                ui.label(&d.name);
-                ui.weak(format!(
-                    "read {} M  write {} M  {}",
-                    d.read_bytes / 1_000_000,
-                    d.write_bytes / 1_000_000,
-                    match util {
-                        Some(u) => format!("busy {u:.0}%"),
-                        None => "busy -".into(),
-                    }
-                ));
-            });
-            continue;
-        }
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(width);
             ui.label(egui::RichText::new(&d.name).strong());
             ui.label(id.model.unwrap_or("-".into()));
             ui.label(format!(
-                "read {} M  write {} M  {}  {}",
-                d.read_bytes / 1_000_000,
-                d.write_bytes / 1_000_000,
+                "read {}  written {}  {}  {}",
+                tmog_core::disktools::human_bytes(d.read_bytes),
+                tmog_core::disktools::human_bytes(d.write_bytes),
                 match id.rotational {
                     Some(1) => "HDD",
                     Some(_) => "SSD",
@@ -1041,6 +1041,12 @@ pub fn disks_ui(ui: &mut egui::Ui, s: &Snapshot, tools: &mut super::disk_tools::
             // the axis' bottom label hangs below the frame
             ui.add_space(8.0);
         }
+        let parts: Vec<_> = shown[i + 1..]
+            .iter()
+            .copied()
+            .take_while(|d| is_partition(d))
+            .collect();
+        partitions.ui(ui, s, &parts, layout, width);
     }
 }
 

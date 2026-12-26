@@ -20,6 +20,8 @@ pub struct Settings {
     pub proc_sort_desc: bool,
     pub proc_tree: bool,
     pub proc_follow: bool,
+    /// partitions on the Disks page: cards|rows|hidden
+    pub disk_partitions: String,
     /// Notification choices, by hardware identity. A disk without an
     /// entry notifies.
     pub disks: BTreeMap<String, DiskNotices>,
@@ -95,6 +97,7 @@ impl Default for Settings {
             proc_sort_desc: true,
             proc_tree: false,
             proc_follow: false,
+            disk_partitions: "cards".into(),
             disks: BTreeMap::new(),
         }
     }
@@ -168,6 +171,7 @@ impl Settings {
         t.insert("proc_sort_desc".into(), self.proc_sort_desc.into());
         t.insert("proc_tree".into(), self.proc_tree.into());
         t.insert("proc_follow".into(), self.proc_follow.into());
+        t.insert("disk_partitions".into(), self.disk_partitions.into());
         let disks = toml::Value::try_from(self.disks).map_err(|e| format!("serialize: {e}"))?;
         t.insert("disks".into(), disks);
         Ok(t)
@@ -190,6 +194,9 @@ pub fn normalize(s: &mut Settings) {
     if !SORTS.contains(&s.proc_sort.as_str()) {
         s.proc_sort = "cpu".into();
     }
+    if !["cards", "rows", "hidden"].contains(&s.disk_partitions.as_str()) {
+        s.disk_partitions = "cards".into();
+    }
 }
 
 /// For tests: parse a map form directly (bypasses files).
@@ -204,6 +211,19 @@ fn as_map(s: &Settings) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_layout_is_saved_and_a_wrong_one_becomes_cards() {
+        let p = tmpdir("partitions").join("config.toml");
+        let mut s = Settings::default();
+        assert_eq!(s.disk_partitions, "cards");
+        s.disk_partitions = "rows".into();
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p).unwrap().disk_partitions, "rows");
+        s.disk_partitions = "tiles".into();
+        normalize(&mut s);
+        assert_eq!(s.disk_partitions, "cards");
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rstmog-settings-test-{tag}"));
