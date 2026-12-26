@@ -19,6 +19,7 @@ pub enum ProcAction {
     Resume(ProcRef),
     SetNice(ProcRef, i32),
     CopyCmdline(String),
+    MemoryDump(super::mem_dump::Request),
 }
 
 #[derive(Default)]
@@ -427,6 +428,21 @@ fn row_menu(ui: &mut egui::Ui, r: &Row, st: &mut ProcTableState) {
         }
     }
     ui.separator();
+    // kernel threads and exited processes have no memory of their own
+    let has_memory = !r.proc.kthread && r.mem_bytes() > 0 && !"ZX".contains(r.proc.state);
+    if ui
+        .add_enabled(has_memory, egui::Button::new("Create memory dump..."))
+        .on_disabled_hover_text("This process has no memory to dump")
+        .clicked()
+    {
+        st.pending_action = Some(ProcAction::MemoryDump(super::mem_dump::Request {
+            target,
+            name: r.proc.display_name().to_string(),
+            uid: r.proc.uid,
+            memory: r.mem_bytes() + r.proc.vm_swap_kib * 1024,
+        }));
+        ui.close();
+    }
     let cmdline = r.proc.cmdline.join(" ");
     if ui
         .add_enabled(!cmdline.is_empty(), egui::Button::new("Copy command line"))

@@ -202,7 +202,7 @@ pub fn run(
         .spawn()
         .map_err(|e| {
             RunError::Failed(if elevate && e.kind() == std::io::ErrorKind::NotFound {
-                "This check needs administrator rights, and pkexec (polkit) is not installed to ask for them.".into()
+                "This needs administrator rights, and pkexec (polkit) is not installed to ask for them.".into()
             } else {
                 format!("could not start the check: {e}")
             })

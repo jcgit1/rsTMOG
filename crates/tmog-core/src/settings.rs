@@ -20,6 +20,70 @@ pub struct Settings {
     pub proc_sort_desc: bool,
     pub proc_tree: bool,
     pub proc_follow: bool,
+    /// Notification choices, by hardware identity. A disk without an
+    /// entry notifies.
+    pub disks: BTreeMap<String, DiskNotices>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskNotices {
+    pub low_inodes: bool,
+    /// unix seconds
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_inodes_silenced_until: Option<u64>,
+}
+
+impl Default for DiskNotices {
+    fn default() -> Self {
+        DiskNotices {
+            low_inodes: true,
+            low_inodes_silenced_until: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    On,
+    Silenced { until: u64 },
+    Off,
+}
+
+pub const SILENCE_DAYS: u64 = 30;
+const SILENCE_SECS: u64 = SILENCE_DAYS * 86_400;
+
+impl Settings {
+    pub fn inode_notice(&self, disk_id: &str, now: u64) -> Notice {
+        match self.disks.get(disk_id) {
+            Some(d) if !d.low_inodes => Notice::Off,
+            // An end further away than a silence can last means the clock
+            // was wrong when it was set.
+            Some(DiskNotices {
+                low_inodes_silenced_until: Some(until),
+                ..
+            }) if *until > now && until - now <= SILENCE_SECS => Notice::Silenced { until: *until },
+            _ => Notice::On,
+        }
+    }
+
+    pub fn silence_inode_notice(&mut self, disk_id: &str, now: u64) {
+        let d = self.disks.entry(disk_id.to_string()).or_default();
+        d.low_inodes_silenced_until = Some(now + SILENCE_SECS);
+    }
+
+    /// Turns the notice on or off, and ends any silence.
+    pub fn set_inode_notice(&mut self, disk_id: &str, on: bool) {
+        if on {
+            self.disks.remove(disk_id);
+        } else {
+            let d = DiskNotices {
+                low_inodes: false,
+                ..Default::default()
+            };
+            self.disks.insert(disk_id.to_string(), d);
+        }
+    }
 }
 
 impl Default for Settings {
@@ -31,6 +95,7 @@ impl Default for Settings {
             proc_sort_desc: true,
             proc_tree: false,
             proc_follow: false,
+            disks: BTreeMap::new(),
         }
     }
 }
@@ -79,7 +144,7 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
-    let known = s.clone().into_table();
+    let known = s.clone().into_table()?;
     for (k, v) in known {
         map.insert(k, v);
     }
@@ -95,7 +160,7 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
 }
 
 impl Settings {
-    fn into_table(self) -> toml::Table {
+    fn into_table(self) -> Result<toml::Table, String> {
         let mut t = toml::Table::new();
         t.insert("theme".into(), self.theme.into());
         t.insert("refresh_ms".into(), self.refresh_ms.into());
@@ -103,7 +168,9 @@ impl Settings {
         t.insert("proc_sort_desc".into(), self.proc_sort_desc.into());
         t.insert("proc_tree".into(), self.proc_tree.into());
         t.insert("proc_follow".into(), self.proc_follow.into());
-        t
+        let disks = toml::Value::try_from(self.disks).map_err(|e| format!("serialize: {e}"))?;
+        t.insert("disks".into(), disks);
+        Ok(t)
     }
 }
 
@@ -164,6 +231,31 @@ mod tests {
         save(&path, &s).unwrap();
         let back = load(&path).unwrap();
         assert_eq!(back, s);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn disk_notices_are_saved_per_disk_and_expire() {
+        let dir = tmpdir("disks");
+        let path = dir.join("config.toml");
+        let now = 1_800_000_000;
+        let mut s = Settings::default();
+        s.silence_inode_notice("eui.0025 \"x\"", now);
+        s.set_inode_notice("naa.5000", false);
+        save(&path, &s).unwrap();
+        let mut back = load(&path).unwrap();
+        assert_eq!(back, s);
+        let id = "eui.0025 \"x\"";
+        let until = now + 30 * 86_400;
+        assert_eq!(back.inode_notice(id, now), Notice::Silenced { until });
+        assert_eq!(back.inode_notice(id, until), Notice::On);
+        assert_eq!(back.inode_notice(id, now - 86_400), Notice::On);
+        assert_eq!(back.inode_notice("naa.5000", until), Notice::Off);
+        assert_eq!(back.inode_notice("another", now), Notice::On);
+        back.set_inode_notice("naa.5000", true);
+        back.set_inode_notice(id, true);
+        save(&path, &back).unwrap();
+        assert_eq!(load(&path).unwrap(), Settings::default());
         std::fs::remove_dir_all(&dir).ok();
     }
 

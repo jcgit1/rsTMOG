@@ -12,7 +12,9 @@ use std::time::Instant;
 use tmog_core::disktools::blocks::{self, BlockKind, BlockMap, KINDS};
 use tmog_core::disktools::run::{self, As, Event, RunError};
 use tmog_core::disktools::{
-    FsKind, Level, Report, Volume, badblocks, frag, group_digits, human_bytes, scan, space, volumes,
+    FsKind, Level, Report, Volume, badblocks, frag, group_digits, human_bytes, scan,
+    space::{self, FileRoom, ROOM_CRITICAL, ROOM_LOW},
+    volumes,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +126,7 @@ impl Info {
             volumes: volumes::list(Path::new("/"), disk)
                 .into_iter()
                 .map(|v| {
-                    let s = v.mounts.first().and_then(|m| space::read(m));
+                    let s = space::read(Path::new("/"), &v);
                     (v, s)
                 })
                 .collect(),
@@ -170,9 +172,9 @@ impl DiskTools {
         }
     }
 
-    /// The circled "i": capacity, free space and free inodes on click.
+    /// The circled "i": capacity, free space and room for new files.
     pub fn info_button(&mut self, ui: &mut egui::Ui, disk: &str) {
-        let r = info_icon(ui).on_hover_text("Capacity, free space and free inodes");
+        let r = info_icon(ui).on_hover_text("Capacity, free space and free inodes or metadata");
         egui::Popup::from_toggle_button_response(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -734,6 +736,105 @@ fn info_icon(ui: &mut egui::Ui) -> egui::Response {
     r
 }
 
+pub(super) fn room_color(ui: &egui::Ui, percent: Option<f64>) -> Color32 {
+    match percent {
+        Some(p) if p < ROOM_CRITICAL => level_color(ui, Level::Bad),
+        Some(p) if p < ROOM_LOW => level_color(ui, Level::Note),
+        _ => ui.visuals().text_color(),
+    }
+}
+
+/// Whole percent, rounded down so it never overstates what is left; one
+/// decimal when it is low.
+fn room_percent(p: f64) -> String {
+    if p < ROOM_LOW {
+        format!("{:.1}%", (p * 10.0).floor() / 10.0)
+    } else {
+        format!("{}%", p.floor())
+    }
+}
+
+fn file_room_ui(ui: &mut egui::Ui, f: &FileRoom, fs_type: &str) {
+    let p = f.free_percent();
+    let (text, hint) = match (f, p) {
+        (FileRoom::Inodes { total, free }, Some(p)) => (
+            format!("{} inodes free", room_percent(p)),
+            format!(
+                "{} of {} left. Every file and folder uses one. When they run out, no new files can be created, even with space left.",
+                group_digits(*free),
+                group_digits(*total)
+            ),
+        ),
+        (FileRoom::Metadata { free, .. }, Some(p)) => (
+            format!("{} metadata space free", room_percent(p)),
+            format!(
+                "btrfs has no set number of inodes. It keeps file records in metadata space, with {} left to use. When that runs out, no new files can be created, even with space left.",
+                space::gib(*free)
+            ),
+        ),
+        (FileRoom::NoLimit, _) => (
+            "No inode limit".into(),
+            format!("{fs_type} has no set number of inodes to run out of."),
+        ),
+        (FileRoom::ReadOnly, _) => (
+            "Read-only".into(),
+            "Mounted read-only, so no files can be created on it.".into(),
+        ),
+        _ => ("-".into(), "This could not be read.".into()),
+    };
+    ui.colored_label(room_color(ui, p), text)
+        .on_hover_text(hint);
+}
+
+/// `4.2% inodes free (4,200 of 100,000)`
+pub(super) fn room_left(f: &FileRoom) -> String {
+    let p = f.free_percent().map_or("-".to_string(), room_percent);
+    match f {
+        FileRoom::Inodes { total, free } => format!(
+            "{p} inodes free ({} of {})",
+            group_digits(*free),
+            group_digits(*total)
+        ),
+        FileRoom::Metadata { free, .. } => format!(
+            "{p} metadata space free ({}). btrfs keeps its inodes there.",
+            space::gib(*free)
+        ),
+        _ => p,
+    }
+}
+
+fn file_room_warning(v: &Volume, f: &FileRoom) -> Option<String> {
+    let p = f.free_percent().filter(|&p| p < ROOM_LOW)?;
+    let at = v.mounts.first().map_or("", String::as_str);
+    let what = match f {
+        FileRoom::Metadata { .. } => "metadata space",
+        _ => "inodes",
+    };
+    let advice = file_room_advice(v, f)?;
+    Some(format!(
+        "{at}: {} of {what} left. {advice}",
+        room_percent(p)
+    ))
+}
+
+/// What running low means and what to do; None when there is enough.
+pub(super) fn file_room_advice(v: &Volume, f: &FileRoom) -> Option<String> {
+    let p = f.free_percent().filter(|&p| p < ROOM_LOW)?;
+    let when = if p < ROOM_CRITICAL {
+        "New files may fail at any time"
+    } else {
+        "New files will soon fail"
+    };
+    let fix = match f {
+        FileRoom::Metadata { .. } => format!(
+            "Delete files or old snapshots, or reclaim nearly empty chunks: sudo btrfs balance start -dusage=10 {}",
+            v.mounts.first().map_or("", String::as_str)
+        ),
+        _ => "Delete files you do not need; many small files use the most.".to_string(),
+    };
+    Some(format!("{when}, even if there is free space.\n{fix}"))
+}
+
 fn info_ui(ui: &mut egui::Ui, i: &Info) {
     // A popup takes its width from its text
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -766,7 +867,7 @@ fn info_ui(ui: &mut egui::Ui, i: &Info) {
         .num_columns(4)
         .spacing([18.0, 4.0])
         .show(ui, |ui| {
-            for h in ["Filesystem", "Size", "Free", "Inodes free"] {
+            for h in ["Filesystem", "Size", "Free", "Room for new files"] {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
@@ -780,14 +881,7 @@ fn info_ui(ui: &mut egui::Ui, i: &Info) {
                             pct(s.free_percent()),
                             space::gib(s.available)
                         ));
-                        if s.inodes.is_some() {
-                            ui.label(pct(s.inodes_free_percent()));
-                        } else {
-                            ui.label("no fixed limit").on_hover_text(format!(
-                                "{} creates these records as files are added, so they do not run out separately from space.",
-                                v.fs_type
-                            ));
-                        }
+                        file_room_ui(ui, &s.files, &v.fs_type);
                     }
                     None => {
                         ui.label(space::gib(v.size_bytes));
@@ -798,6 +892,15 @@ fn info_ui(ui: &mut egui::Ui, i: &Info) {
                 ui.end_row();
             }
         });
+    for (v, s) in &i.volumes {
+        if let Some(text) = s.as_ref().and_then(|s| file_room_warning(v, &s.files)) {
+            ui.add_space(4.0);
+            ui.colored_label(
+                room_color(ui, s.as_ref().and_then(|s| s.files.free_percent())),
+                text,
+            );
+        }
+    }
 }
 
 fn swatch(ui: &mut egui::Ui, k: BlockKind) {
@@ -1145,11 +1248,11 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
     }
 
     fn info() -> Info {
-        let space = |total: u64, used: u64, inodes| space::Space {
+        let space = |total: u64, used: u64, files| space::Space {
             total: total << 30,
             used: used << 30,
             available: (total - used) << 30,
-            inodes,
+            files,
         };
         let sized = |mut v: Volume, gib: u64| {
             v.size_bytes = gib << 30;
@@ -1161,11 +1264,46 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
             volumes: vec![
                 (
                     sized(volume("ext4"), 400),
-                    Some(space(400, 100, Some((1000, 940)))),
+                    Some(space(
+                        400,
+                        100,
+                        FileRoom::Inodes {
+                            total: 1000,
+                            free: 949,
+                        },
+                    )),
                 ),
-                (sized(volume("btrfs"), 400), Some(space(400, 300, None))),
+                (
+                    sized(volume("btrfs"), 400),
+                    Some(space(
+                        400,
+                        300,
+                        FileRoom::Metadata {
+                            total: 1000,
+                            free: 42,
+                        },
+                    )),
+                ),
+                (
+                    sized(volume("vfat"), 0),
+                    Some(space(0, 0, FileRoom::NoLimit)),
+                ),
             ],
         }
+    }
+
+    #[test]
+    fn warnings_start_below_ten_percent() {
+        let w = |free| file_room_warning(&volume("ext4"), &FileRoom::Inodes { total: 1000, free });
+        assert_eq!(w(100), None);
+        assert!(
+            w(99)
+                .unwrap()
+                .contains("9.9% of inodes left. New files will soon")
+        );
+        assert!(w(49).unwrap().contains("may fail at any time"));
+        assert_eq!(file_room_warning(&volume("vfat"), &FileRoom::NoLimit), None);
+        assert_eq!(room_percent(99.99), "99%");
     }
 
     #[test]
@@ -1185,8 +1323,11 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
             "1,000.0 GiB total",
             "50.0% free",
             "75.0% (300.0 GiB)",
-            "94.0%",
-            "no fixed limit",
+            "94% inodes free",
+            "4.2% metadata space free",
+            "New files may fail at any time",
+            "btrfs balance start -dusage=10 /",
+            "No inode limit",
         ] {
             assert!(text.contains(want), "missing {want}: {text}");
         }

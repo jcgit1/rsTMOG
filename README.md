@@ -19,7 +19,7 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
   disk tools), Network (per-iface
   rx/tx graphs, totals, speed/MAC), Thermals (CPU trend + grouped hwmon
   sensors), Processes (sortable/filterable table, tree view, follow mode,
-  right-click End/Force-kill/Suspend/priority/Copy-cmdline), System.
+  right-click End/Force-kill/Suspend/priority/memory dump/Copy-cmdline), System.
 - **Disk tools**: filesystem scan, fragmentation check, a map and lookup of
   what each block is used for, and bad-block reporting in plain words. See
   [Disk tools](#disk-tools).
@@ -170,9 +170,12 @@ rstmog --version
 
 ## Disk tools
 
-On the Disks page, the circled "i" on a disk's line shows its capacity and
-the free space and free inodes of each filesystem. **Tools** opens four
-checks. All of them only read; repairs are described, never run.
+On the Disks page, the circled "i" on a disk's line shows its capacity and,
+for each filesystem, the free space and what is left for new files: inodes
+on ext4 and xfs, metadata space on btrfs, which has no set number of inodes.
+When that drops below 10%, a window says so. It can be silenced for 30 days,
+or turned off under Settings, separately for each disk. The choice is kept in
+`~/.config/rstmog/config.toml` under the disk's hardware ID. **Tools** opens four checks. All of them only read; repairs are described, never run.
 
 | Tab | What it does | Uses |
 | --- | --- | --- |
@@ -187,6 +190,15 @@ The tools come from your distribution (`e2fsprogs`, `btrfs-progs`,
 that read the disk directly ask for the administrator password through
 polkit. Scanning a filesystem that is in use can report differences that are
 only files changing mid-scan, and the result says so.
+
+## Memory dumps
+
+Right-click a process and choose **Create memory dump...** to save its memory,
+registers and threads as a core file for a debugger (`gdb -c file.core`). It
+needs `gdb`, and on most systems the administrator password. The process is
+paused while the dump is written, then carries on. Dumps go to
+`~/rstmog-dumps` unless you pick another folder, and only you can read them:
+they can hold passwords and other private data, so take care when sharing one.
 
 ## Disk report
 
