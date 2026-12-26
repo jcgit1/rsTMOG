@@ -4,6 +4,7 @@
 pub mod disk_tools;
 pub mod graph;
 pub mod inode_watch;
+mod load_meter;
 pub mod mem_dump;
 pub mod pages;
 pub mod proc_table;
@@ -394,7 +395,11 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 if let Some(l) = snap.load {
-                    ui.label(format!("load {:.2} {:.2} {:.2}", l.one, l.five, l.fifteen));
+                    let threads = match snap.per_core.len() {
+                        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+                        n => n,
+                    };
+                    load_meter::load_ui(ui, &l, threads);
                 }
                 ui.separator();
                 ui.label(format!("{} procs", snap.procs.len()));
