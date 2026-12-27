@@ -1,5 +1,5 @@
-//! Page widgets. v1: readable live readouts per page; graphs come in the
-//! next phase. Everything renders from the immutable `Snapshot`.
+//! Page widgets: live readouts and history graphs for each page. Everything
+//! renders from the immutable `Snapshot`.
 
 use crate::sampler::Snapshot;
 use eframe::egui;

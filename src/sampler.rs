@@ -1,7 +1,7 @@
 //! Sampler: the single owner of live state. One tick = one pass over all
 //! collectors; pages only ever read the resulting immutable `Snapshot`.
-//! Runs on eframe's request_repaint timer (refresh_ms), never blocks the
-//! paint path.
+//! Runs on its own thread every refresh_ms (see `bg`), so a slow pass never
+//! blocks the paint path.
 
 use std::path::PathBuf;
 use std::time::Instant;

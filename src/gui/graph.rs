@@ -173,8 +173,8 @@ impl GraphModel {
         }
     }
 
-    /// Paint into `rect`: quarter grid, then each trace as a polyline with
-    /// a faint gradient fill under it.
+    /// Paint into `rect`: quarter grid, then each trace as a line with a
+    /// faint fill under it, broken where samples are missing.
     pub fn paint(&self, ui: &mut egui::Ui, rect: egui::Rect) {
         let painter = ui.painter();
         // band mode: values are shifted by the band floor so mapping is
@@ -238,17 +238,18 @@ impl GraphModel {
             }
         }
 
-        // traces — NaN marks a missing sample (a tick whose read failed):
-        // excluded from the polyline, which leaves a visible gap.
-        let (t0, t1) = ticks;
+        // traces: each unbroken run on its own, so a missing sample leaves
+        // a visible gap
         for tr in &self.traces {
-            let pts: Vec<egui::Pos2> = tr
-                .samples
-                .iter()
-                .filter(|(t, v)| *t >= t0 && *t <= t1 && v.is_finite())
-                .map(|(t, v)| window_to_ui(rect, *t, *v - y_base, ticks, y_max))
-                .collect();
-            if pts.len() >= 2 {
+            for run in runs(&tr.samples, ticks) {
+                let mut pts: Vec<egui::Pos2> = run
+                    .iter()
+                    .map(|(t, v)| window_to_ui(rect, *t, *v - y_base, ticks, y_max))
+                    .collect();
+                if let [p] = pts[..] {
+                    // one sample between two gaps: a dot, not nothing
+                    pts = vec![p - egui::vec2(0.75, 0.0), p + egui::vec2(0.75, 0.0)];
+                }
                 painter.add(area_under(
                     &pts,
                     rect.bottom(),
@@ -279,6 +280,20 @@ impl GraphModel {
             }
         }
     }
+}
+
+/// The samples inside `window`, split wherever one is missing: a NaN (the
+/// read failed) or a skipped tick (the device was away).
+fn runs(samples: &[(u64, f64)], window: (u64, u64)) -> Vec<&[(u64, f64)]> {
+    samples
+        .chunk_by(|a, b| a.1.is_finite() && b.1.is_finite() && b.0 == a.0 + 1)
+        .filter(|run| run[0].1.is_finite())
+        .filter_map(|run| {
+            let from = run.partition_point(|s| s.0 < window.0);
+            let to = run.partition_point(|s| s.0 <= window.1);
+            (from < to).then(|| &run[from..to])
+        })
+        .collect()
 }
 
 /// Fill between a trace and the baseline. The area under a spiky line is
@@ -383,6 +398,73 @@ mod tests {
         }
         // two triangles: 20 wide by 90 and by 60
         assert!((area - 1500.0).abs() < 0.1, "area {area}");
+    }
+
+    #[test]
+    fn a_missing_sample_splits_the_trace() {
+        let nan = f64::NAN;
+        let s = [
+            (1, 1.0),
+            (2, 2.0),
+            (3, nan),
+            (4, nan),
+            (5, 5.0),
+            (6, nan),
+            (7, 7.0),
+            (8, 8.0),
+            (11, 11.0),
+            (12, 12.0),
+        ];
+        let ticks = |w| -> Vec<Vec<u64>> {
+            let runs = runs(&s, w);
+            runs.iter()
+                .map(|r| r.iter().map(|s| s.0).collect())
+                .collect()
+        };
+        assert_eq!(
+            ticks((0, 20)),
+            [vec![1, 2], vec![5], vec![7, 8], vec![11, 12]]
+        );
+        assert_eq!(ticks((2, 7)), [vec![2], vec![5], vec![7]]);
+        assert!(ticks((3, 4)).is_empty());
+        assert!(runs(&[], (0, 20)).is_empty());
+    }
+
+    /// What is painted, not just how it is split: nothing of the trace's
+    /// colour may fall inside the gap, and a lone sample still shows.
+    #[test]
+    fn the_gap_is_visible() {
+        let color = egui::Color32::from_rgb(80, 200, 120);
+        let mut tr = Trace::new("t", color);
+        tr.samples = (0u64..=60)
+            .map(|t| {
+                let missing = (20..=40).contains(&t) && t != 30;
+                (t, if missing { f64::NAN } else { 50.0 })
+            })
+            .collect();
+        let mut m = GraphModel::new(vec![tr], 60, true);
+        m.newest_tick = 60;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 90.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| m.paint(ui, rect));
+        });
+        let fill = color.linear_multiply(0.16);
+        let mut spans = Vec::new();
+        for s in &out.shapes {
+            let r = match &s.shape {
+                egui::Shape::Path(p) if p.fill == color => s.shape.visual_bounding_rect(),
+                egui::Shape::Mesh(mesh) if mesh.vertices[0].color == fill => mesh.calc_bounds(),
+                _ => continue,
+            };
+            spans.push((r.left(), r.right()));
+        }
+        let x = |t: u64| window_to_ui(rect, t, 0.0, m.tick_window(), 100.0).x;
+        let hit = |t: u64| spans.iter().any(|(l, r)| *l <= x(t) && x(t) <= *r);
+        assert!(hit(10) && hit(30) && hit(50), "a trace is missing");
+        for t in [21, 25, 29, 31, 35, 39] {
+            assert!(!hit(t), "tick {t} is drawn over the gap");
+        }
     }
 
     #[test]

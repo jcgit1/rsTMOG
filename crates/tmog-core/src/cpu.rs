@@ -1,7 +1,7 @@
 //! CPU metrics: aggregate + per-core jiffies from /proc/stat.
 //!
-//! Start with parse-only functions taking `&str` so tests can feed fixture
-//! text; live collection will wrap these with `procfs`.
+//! Parse-only functions taking `&str`, so tests can feed fixture text. The
+//! caller reads the file.
 
 use serde::Serialize;
 

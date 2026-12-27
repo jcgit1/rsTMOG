@@ -524,16 +524,15 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Execute a process action without touching the paint path. end_task
-    /// is blocking (SIGTERM→wait→SIGKILL), so it runs on a short-lived
-    /// worker thread; every action reports back over a channel and the
-    /// result lands as a footer toast on a later frame. A thread is
-    /// cheaper than a tick-loop state machine here: actions are rare and
-    /// user-initiated, and the thread must never outlive the action.
+    /// Execute a process action without blocking the paint path. Quick ones
+    /// run here and show their result as a footer toast at once. end_task
+    /// waits (SIGTERM→wait→SIGKILL), so it runs on a short-lived worker
+    /// thread that reports over a channel, and its toast comes on a later
+    /// frame. A memory dump opens its own window. A thread is cheaper than
+    /// a tick-loop state machine here: actions are rare and user-initiated.
     fn run_proc_action(&mut self, a: proc_table::ProcAction) {
         use std::time::Duration;
         use tmog_core::actions;
-        // fast, non-blocking actions can complete inline
         // fast, non-blocking actions complete inline. Every kernel-facing
         // call goes through the *_ref API, which refuses a recycled pid.
         let inline = match &a {
@@ -661,7 +660,9 @@ pub fn render_page(ctx: &egui::Context, app: &mut App, page: Page) {
 
 impl App {
     /// Central page dispatch. The Processes page uses App-owned table
-    /// state (sort/filter/tree/follow/selection + pending actions).
+    /// state (sort/filter/tree/follow/selection + pending actions), and GPU
+    /// Processes shares its selection and actions. Double-clicking a CPU or
+    /// GPU graph switches `self.page` to the matching process list.
     pub fn render_central(
         &mut self,
         ui: &mut egui::Ui,
