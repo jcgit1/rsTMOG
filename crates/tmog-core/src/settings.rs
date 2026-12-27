@@ -182,8 +182,9 @@ impl Settings {
     }
 }
 
-/// Validate-and-normalize incoming values (used by the settings dialog):
-/// refresh clamps to the supported ladder, theme must be one of ours.
+/// Validate-and-normalize loaded values: refresh clamps to the supported
+/// ladder; an unknown theme, process sort or partition display falls back
+/// to its default.
 pub fn normalize(s: &mut Settings) {
     const THEMES: [&str; 6] = ["dark", "green", "amber", "blue", "mono", "light"];
     if !THEMES.contains(&s.theme.as_str()) {

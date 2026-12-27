@@ -1,8 +1,8 @@
 //! Windows `Collector` impl: the same logical quantities as the Linux
 //! collectors, sourced from Win32 APIs. Only compiled for
-//! `cfg(target_os = "windows")`; the Linux CI gate type-checks this module
-//! with `cargo check --target x86_64-pc-windows-msvc` (rustc can compile,
-//! just not link, without the MSVC linker).
+//! `cfg(target_os = "windows")`, and nothing in this repo checks it:
+//! `scripts/ci.sh` builds for Linux only. The crate does not compile for
+//! Windows as it stands, because `process.rs` uses Unix-only file metadata.
 //!
 //! Mapping (Linux → Windows):
 //! - `/proc/stat` cpu times   → `GetSystemTimes` (aggregate; always
