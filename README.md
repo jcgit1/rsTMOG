@@ -7,7 +7,7 @@ Task Manager OG), inspired by the behavioral design of
 [evildojo-tmog](https://github.com/mikedesu/evildojo-tmog) (MIT, Michael
 Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
 
-![rsTMOG open on the Summary page](docs/screenshot-summary.png)
+![rsTMOG open on the GPU page](docs/screenshot-gpu.png)
 
 ## What you get
 
