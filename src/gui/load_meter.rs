@@ -1,8 +1,10 @@
-//! Load averages in the status footer, as three small meters.
+//! Load averages as three small meters, in the status footer and on the
+//! Summary page.
 
 use tmog_core::loadavg::LoadAvg;
 
 const METER: egui::Vec2 = egui::vec2(40.0, 8.0);
+const ROW_METER: egui::Vec2 = egui::vec2(64.0, 9.0);
 
 /// Part of the meter to fill. A full meter is one runnable task per CPU
 /// thread; load can go past that, and the meter then stays full.
@@ -48,6 +50,15 @@ fn shade(load: f64, threads: usize) -> Shade {
     }
 }
 
+/// How many tasks fill a meter: the CPU threads the sampler sees.
+pub fn threads(s: &crate::sampler::Snapshot) -> usize {
+    match s.per_core.len() {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        n => n,
+    }
+}
+
+/// The status footer's version: small meters, numbers on hover.
 pub fn load_ui(ui: &mut egui::Ui, l: &LoadAvg, threads: usize) {
     let resp = ui
         .horizontal(|ui| {
@@ -55,28 +66,55 @@ pub fn load_ui(ui: &mut egui::Ui, l: &LoadAvg, threads: usize) {
             ui.label("load");
             for (label, load) in [("1m", l.one), ("5m", l.five), ("15m", l.fifteen)] {
                 ui.add_space(3.0);
-                ui.label(egui::RichText::new(label).small().weak());
-                let (rect, _) = ui.allocate_exact_size(METER, egui::Sense::hover());
-                paint(ui, rect, fill(load, threads), shade(load, threads));
+                meter(ui, label, load, threads, METER);
             }
         })
         .response;
-    resp.on_hover_ui(|ui| {
-        egui::Grid::new("load_detail").show(ui, |ui| {
-            for (label, load) in [
-                ("last minute", l.one),
-                ("last 5 minutes", l.five),
-                ("last 15 minutes", l.fifteen),
-            ] {
-                ui.label(label);
-                ui.monospace(format!("{load:.2}"));
-                ui.end_row();
+    resp.on_hover_ui(|ui| detail(ui, l, threads));
+}
+
+/// The Summary page's version: wider meters, each followed by its number.
+pub fn load_row(ui: &mut egui::Ui, l: &LoadAvg, threads: usize) {
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (label, load) in [("1m", l.one), ("5m", l.five), ("15m", l.fifteen)] {
+                meter(ui, label, load, threads, ROW_METER);
+                // room for two digits, so 9.99 → 10.00 moves nothing
+                let start = ui.cursor().left();
+                let room = egui::WidgetText::from("00.00")
+                    .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body)
+                    .size()
+                    .x;
+                let shown = ui.label(format!("{load:.2}")).rect.right() - start;
+                ui.add_space((room - shown).max(0.0) + 8.0);
             }
-        });
-        ui.weak(format!(
-            "tasks running or waiting; a full meter is {threads}, one per CPU thread"
-        ));
+        })
+        .response;
+    resp.on_hover_ui(|ui| detail(ui, l, threads));
+}
+
+fn meter(ui: &mut egui::Ui, label: &str, load: f64, threads: usize, size: egui::Vec2) {
+    ui.label(egui::RichText::new(label).small().weak());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint(ui, rect, fill(load, threads), shade(load, threads));
+}
+
+fn detail(ui: &mut egui::Ui, l: &LoadAvg, threads: usize) {
+    egui::Grid::new("load_detail").show(ui, |ui| {
+        for (label, load) in [
+            ("last minute", l.one),
+            ("last 5 minutes", l.five),
+            ("last 15 minutes", l.fifteen),
+        ] {
+            ui.label(label);
+            ui.monospace(format!("{load:.2}"));
+            ui.end_row();
+        }
     });
+    ui.weak(format!(
+        "tasks running or waiting; a full meter is {threads}, one per CPU thread"
+    ));
 }
 
 #[cfg(test)]
@@ -95,6 +133,33 @@ mod tests {
         assert_eq!(c(33.0), Shade::Over);
     }
 
+    /// The meters after a number must stay put when it gains a digit.
+    #[test]
+    fn numbers_do_not_push_the_meters_around() {
+        let width = |one| {
+            let l = LoadAvg {
+                one,
+                five: 1.0,
+                fifteen: 1.0,
+                running: 1,
+                total: 1,
+            };
+            let mut w = 0.0;
+            let _ = egui::Context::default().run(Default::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    w = ui
+                        .horizontal(|ui| load_row(ui, &l, 32))
+                        .response
+                        .rect
+                        .width();
+                });
+            });
+            w
+        };
+        assert!(width(9.99) > 3.0 * ROW_METER.x);
+        assert!((width(9.99) - width(10.0)).abs() < 0.5);
+    }
+
     /// `RSTMOG_SHOTS=dir cargo test shots -- --ignored`
     #[test]
     #[ignore]
@@ -104,7 +169,7 @@ mod tests {
             let out = std::path::Path::new(&dir).join(format!("load-{theme}.png"));
             crate::headless::render_sized(
                 super::super::theme_visuals(theme),
-                (420, 170),
+                (420, 320),
                 &out,
                 |c| {
                     egui::CentralPanel::default().show(c, |ui| {
@@ -122,6 +187,7 @@ mod tests {
                                 total: 1,
                             };
                             load_ui(ui, &l, 32);
+                            load_row(ui, &l, 32);
                             ui.separator();
                         }
                     });
