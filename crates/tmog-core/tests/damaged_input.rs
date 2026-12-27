@@ -78,6 +78,7 @@ fn try_all(text: &str) {
     let _ = pressure::parse_pressure(text);
     let _ = zfs::parse_arcstats(text).map(|a| zfs::reclaimable(&a));
     let _ = gpu::parse_pci_ids(text);
+    let _ = drm_clients::parse_fdinfo(text);
     let _ = process::parse_passwd(text);
     let _ = process::parse_cmdline(text.as_bytes());
     let _ = process::parse_last_cpu(text);

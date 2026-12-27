@@ -322,6 +322,16 @@ pub fn graph_ui(ui: &mut egui::Ui, model: &GraphModel, height: f32) {
     model.paint(ui, rect);
 }
 
+/// A graph that leads somewhere. True when it was double-clicked.
+pub fn graph_link(ui: &mut egui::Ui, model: &GraphModel, height: f32, hint: &str) -> bool {
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    model.paint(ui, rect);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text_at_pointer(hint)
+        .double_clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

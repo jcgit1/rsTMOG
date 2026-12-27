@@ -11,7 +11,7 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
 
 ## What you get
 
-- **Nine pages**: Summary (live CPU/temperature trend graphs + readouts),
+- **Ten pages**: Summary (live CPU/temperature trend graphs + readouts),
   CPU (aggregate history graph, per-core bars, topology + freq/governor),
   GPU (busy, VRAM, temperature, and power graphs for the integrated and
   discrete GPUs), Memory (used% graph, ARC-aware stacked composition bar, PSI), Disks
@@ -19,7 +19,8 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
   disk tools), Network (per-iface
   rx/tx graphs, totals, speed/MAC), Thermals (CPU trend + grouped hwmon
   sensors), Processes (sortable/filterable table with command lines, tree view, follow mode,
-  right-click End/Force-kill/Suspend/priority/memory dump/Copy-cmdline), System.
+  right-click End/Force-kill/Suspend/priority/memory dump/Copy-cmdline), GPU Processes
+  (see below), System.
 - **Disk tools**: filesystem scan, fragmentation check, a map and lookup of
   what each block is used for, and bad-block reporting in plain words. See
   [Disk tools](#disk-tools).
@@ -28,6 +29,10 @@ Bell). No C++ code is ported line-by-line; the Rust is written idiomatically.
 - **GPUs**: NVIDIA via NVML (dlopen'd — no build-time driver dependency),
   plus integrated and discrete AMD/Intel devices from DRM sysfs (busy,
   VRAM, temperature, clocks, power).
+- **GPU Processes**: who is using each GPU, with load, GPU memory, encoder and
+  decoder use, CPU and RAM. The tab is hidden until you double-click a GPU
+  graph; the × next to it hides it again. Double-clicking a CPU graph opens
+  Processes. For AMD and Intel GPUs the kernel shows only your own processes.
 - **Six themes** (dark + green/amber/blue phosphor + mono + light), live
   switching, persisted — with theme-aware window and tray icons.
 - **System tray**: Open / poll-rate (500/1000/2000 ms) / Quit.

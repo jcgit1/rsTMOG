@@ -18,18 +18,41 @@ pub enum GpuKind {
     Other,
 }
 
-/// One process NVML reports as using the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpuClientKind {
-    Graphics,
-    Compute,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One process using the device. Readings the driver does not give, or
+/// that need a second look at the counters, are `None`.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GpuClient {
     pub pid: u32,
-    pub kind: GpuClientKind,
-    pub mem_mib: Option<u64>,
+    pub graphics: bool,
+    pub compute: bool,
+    pub video: bool,
+    pub mem_bytes: Option<u64>,
+    /// 0..=100
+    pub gpu_percent: Option<f64>,
+    pub enc_percent: Option<f64>,
+    pub dec_percent: Option<f64>,
+}
+
+impl GpuClient {
+    /// One use by name, several by initials: `graphics`, `G+C`.
+    pub fn kind_label(&self) -> String {
+        let uses: Vec<&str> = [
+            (self.graphics, "graphics"),
+            (self.compute, "compute"),
+            (self.video, "video"),
+        ]
+        .iter()
+        .filter_map(|(on, name)| on.then_some(*name))
+        .collect();
+        match uses.as_slice() {
+            [] => "-".into(),
+            [one] => (*one).into(),
+            many => {
+                let initials: Vec<_> = many.iter().map(|n| n[..1].to_uppercase()).collect();
+                initials.join("+")
+            }
+        }
+    }
 }
 
 /// Snapshot of one GPU, NVIDIA or otherwise. Absent readings stay `None`
@@ -79,6 +102,23 @@ pub struct GpuInfo {
     pub power_profile: Option<String>,
     pub clients: Vec<GpuClient>,
 }
+
+impl GpuInfo {
+    /// All memory a client's `mem_bytes` can come out of. A built-in GPU
+    /// also uses system memory.
+    pub fn client_memory_total(&self) -> Option<u64> {
+        let shared = match self.kind {
+            GpuKind::Integrated => self.gtt_total_mib.unwrap_or(0),
+            _ => 0,
+        };
+        let mib = self.mem_total_mib?.checked_add(shared)?;
+        mib.checked_mul(1024 * 1024).filter(|b| *b > 0)
+    }
+}
+
+/// How far back a process's load is looked up. The driver takes a reading
+/// about once a second.
+const LOAD_WINDOW_US: u64 = 2_000_000;
 
 /// Opaque NVML handle holder. `new()` returns None when libnvidia-ml
 /// cannot be loaded or NVML init fails (no driver, headless CI, etc.).
@@ -135,12 +175,11 @@ impl Nvml {
         let pcie_rx = d.pcie_throughput(PcieUtilCounter::Receive).ok();
         let pstate = d.performance_state().ok().map(pstate_label);
         let mut clients = Vec::new();
-        let mut seen = HashSet::new();
         if let Ok(list) = d.running_graphics_processes() {
-            push_clients(&mut clients, &mut seen, GpuClientKind::Graphics, list);
+            add_clients(&mut clients, list, |c| c.graphics = true);
         }
         if let Ok(list) = d.running_compute_processes() {
-            push_clients(&mut clients, &mut seen, GpuClientKind::Compute, list);
+            add_clients(&mut clients, list, |c| c.compute = true);
         }
 
         Some(GpuInfo {
@@ -172,6 +211,40 @@ impl Nvml {
         })
     }
 
+    /// Fill in each client's load. The driver lists only the processes that
+    /// did some work since the given time, so the others are at 0.
+    pub fn add_client_load(&self, gpus: &mut [GpuInfo]) {
+        use nvml_wrapper::error::NvmlError;
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64)
+            .saturating_sub(LOAD_WINDOW_US);
+        for g in gpus.iter_mut().filter(|g| g.driver == "nvidia") {
+            let Ok(d) = self.inner.device_by_index(g.index) else {
+                continue;
+            };
+            let samples = match d.process_utilization_stats(since) {
+                Ok(s) => s,
+                Err(NvmlError::NotFound) => Vec::new(),
+                Err(_) => continue,
+            };
+            for c in &mut g.clients {
+                let newest = samples
+                    .iter()
+                    .filter(|s| s.pid == c.pid && s.timestamp >= since)
+                    .max_by_key(|s| s.timestamp);
+                // the driver can return a value that was never set
+                let pct = |v: Option<u32>| match v.unwrap_or(0) {
+                    v @ 0..=100 => Some(f64::from(v)),
+                    _ => None,
+                };
+                c.gpu_percent = pct(newest.map(|s| s.sm_util));
+                c.enc_percent = pct(newest.map(|s| s.enc_util));
+                c.dec_percent = pct(newest.map(|s| s.dec_util));
+            }
+        }
+    }
+
     /// All GPUs.
     pub fn sample_all(&self) -> Vec<GpuInfo> {
         (0..self.device_count())
@@ -180,26 +253,25 @@ impl Nvml {
     }
 }
 
-fn push_clients(
+/// A process that does both graphics and compute is in both lists.
+fn add_clients(
     out: &mut Vec<GpuClient>,
-    seen: &mut HashSet<u32>,
-    kind: GpuClientKind,
     list: Vec<nvml_wrapper::struct_wrappers::device::ProcessInfo>,
+    mark: impl Fn(&mut GpuClient),
 ) {
     use nvml_wrapper::enums::device::UsedGpuMemory;
     for p in list {
-        if !seen.insert(p.pid) {
-            continue;
-        }
-        let mem_mib = match p.used_gpu_memory {
-            UsedGpuMemory::Used(b) => Some(b / (1024 * 1024)),
-            UsedGpuMemory::Unavailable => None,
-        };
-        out.push(GpuClient {
-            pid: p.pid,
-            kind,
-            mem_mib,
+        let i = out.iter().position(|c| c.pid == p.pid).unwrap_or_else(|| {
+            out.push(GpuClient {
+                pid: p.pid,
+                ..Default::default()
+            });
+            out.len() - 1
         });
+        if let UsedGpuMemory::Used(b) = p.used_gpu_memory {
+            out[i].mem_bytes = Some(b);
+        }
+        mark(&mut out[i]);
     }
 }
 
@@ -682,6 +754,25 @@ mod tests {
             assert!(igpu.busy_percent.is_some(), "{igpu:?}");
             assert!(igpu.temp_c.is_some(), "{igpu:?}");
         }
+    }
+
+    #[test]
+    fn client_kinds_and_memory_total() {
+        let mut c = GpuClient::default();
+        assert_eq!(c.kind_label(), "-");
+        c.compute = true;
+        assert_eq!(c.kind_label(), "compute");
+        c.graphics = true;
+        assert_eq!(c.kind_label(), "G+C");
+        let mut g = GpuInfo {
+            mem_total_mib: Some(2),
+            gtt_total_mib: Some(6),
+            kind: GpuKind::Discrete,
+            ..Default::default()
+        };
+        assert_eq!(g.client_memory_total(), Some(2 << 20));
+        g.kind = GpuKind::Integrated;
+        assert_eq!(g.client_memory_total(), Some(8 << 20));
     }
 
     #[test]

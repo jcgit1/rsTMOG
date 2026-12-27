@@ -7,6 +7,23 @@ use tmog_core::process_table::Row;
 
 use crate::gui::graph::{GraphModel, Trace};
 
+/// A process list that double-clicking a graph opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    Processes,
+    /// of the GPU with this id
+    GpuProcesses(String),
+}
+
+impl Open {
+    fn hint(&self) -> &'static str {
+        match self {
+            Open::Processes => "double-click: processes",
+            Open::GpuProcesses(_) => "double-click: processes using this GPU",
+        }
+    }
+}
+
 /// Build a single-trace model from a (tick, value) history slice.
 /// `unit` labels the rate-mode y-axis (pass "" for percent graphs).
 fn hist_model(
@@ -103,7 +120,8 @@ fn gib(kib: u64) -> String {
     format!("{:.1} GiB", kib as f64 / (1024.0 * 1024.0))
 }
 
-pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
+pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) -> Option<Open> {
+    let mut open = None;
     ui.heading("Summary");
     egui::Grid::new("sum")
         .num_columns(2)
@@ -170,7 +188,8 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                 .map(|(_, v)| format!("  — {v:.0} °C"))
                 .unwrap_or_default()
         };
-        let mut cells: Vec<(String, GraphModel)> = Vec::new();
+        let gpu = || Open::GpuProcesses(s.gpu.as_ref().map(|g| g.id.clone()).unwrap_or_default());
+        let mut cells: Vec<(String, GraphModel, Open)> = Vec::new();
         if !s.hist_cpu.is_empty() {
             cells.push((
                 "CPU %".into(),
@@ -182,6 +201,7 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     true,
                     "",
                 ),
+                Open::Processes,
             ));
         }
         if !gpu_hist.is_empty() {
@@ -195,6 +215,7 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     true,
                     "",
                 ),
+                gpu(),
             ));
         }
         if !s.hist_temp.is_empty() {
@@ -208,6 +229,7 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     false,
                     " °C",
                 ),
+                Open::Processes,
             ));
         }
         if gpu_temp_live {
@@ -221,17 +243,21 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     false,
                     " °C",
                 ),
+                gpu(),
             ));
         }
         ui.push_id("graphs", |ui| {
-            for (title, model) in cells {
+            for (title, model, target) in cells {
                 ui.label(title);
                 ui.add_space(2.0);
-                super::graph::graph_ui(ui, &model, 90.0);
+                if super::graph::graph_link(ui, &model, 90.0, target.hint()) {
+                    open = Some(target);
+                }
                 ui.add_space(8.0);
             }
         });
     }
+    open
 }
 
 fn cpu_summary_line(s: &Snapshot) -> String {
@@ -297,7 +323,8 @@ fn gpu_summary_line(g: &tmog_core::gpu::GpuInfo) -> String {
     )
 }
 
-pub fn cpu_ui(ui: &mut egui::Ui, s: &Snapshot, core_panel_mut: &mut Option<usize>) {
+pub fn cpu_ui(ui: &mut egui::Ui, s: &Snapshot, core_panel_mut: &mut Option<usize>) -> Option<Open> {
+    let mut open = None;
     let mut core_panel = *core_panel_mut;
     ui.heading(format!("CPU — {} busy", dash(s.aggregate, "%")));
     if !s.hist_cpu.is_empty() {
@@ -309,7 +336,9 @@ pub fn cpu_ui(ui: &mut egui::Ui, s: &Snapshot, core_panel_mut: &mut Option<usize
             true,
             "",
         );
-        super::graph::graph_ui(ui, &m, 90.0);
+        if super::graph::graph_link(ui, &m, 90.0, Open::Processes.hint()) {
+            open = Some(Open::Processes);
+        }
         ui.add_space(8.0);
     }
     // topology + freq/governor header (collected by the sampler)
@@ -473,9 +502,10 @@ pub fn cpu_ui(ui: &mut egui::Ui, s: &Snapshot, core_panel_mut: &mut Option<usize
         }
     }
     *core_panel_mut = core_panel;
+    open
 }
 
-pub fn gpu_ui(ui: &mut egui::Ui, s: &Snapshot) {
+pub fn gpu_ui(ui: &mut egui::Ui, s: &Snapshot) -> Option<Open> {
     let gpus: Vec<&tmog_core::gpu::GpuInfo> = if !s.gpus.is_empty() {
         s.gpus.iter().collect()
     } else if let Some(g) = &s.gpu {
@@ -486,8 +516,9 @@ pub fn gpu_ui(ui: &mut egui::Ui, s: &Snapshot) {
     if gpus.is_empty() {
         ui.heading("GPU");
         ui.label("no GPU reported");
-        return;
+        return None;
     }
+    let mut open = None;
     egui::ScrollArea::vertical()
         .id_salt("gpu_page")
         .auto_shrink([false, false])
@@ -499,17 +530,23 @@ pub fn gpu_ui(ui: &mut egui::Ui, s: &Snapshot) {
                     ui.add_space(8.0);
                 }
                 let hist = s.gpu_hist.iter().find(|h| h.id == g.id);
-                gpu_section(ui, s, g, hist);
+                if gpu_section(ui, s, g, hist) {
+                    open = Some(Open::GpuProcesses(g.id.clone()));
+                }
             }
         });
+    open
 }
 
+/// True when one of its graphs was double-clicked.
 fn gpu_section(
     ui: &mut egui::Ui,
     s: &Snapshot,
     g: &tmog_core::gpu::GpuInfo,
     hist: Option<&crate::sampler::GpuHist>,
-) {
+) -> bool {
+    let hint = Open::GpuProcesses(String::new()).hint();
+    let mut open = false;
     ui.heading(format!("{} — {} busy", g.name, dash(g.busy_percent, "%")));
     ui.label(egui::RichText::new(gpu_identity_line(g)).weak());
     ui.add_space(4.0);
@@ -536,7 +573,7 @@ fn gpu_section(
             true,
             "",
         );
-        super::graph::graph_ui(ui, &m, 90.0);
+        open |= super::graph::graph_link(ui, &m, 90.0, hint);
         ui.add_space(6.0);
     }
     if g.mem_used_mib.is_some() || g.mem_total_mib.is_some() {
@@ -575,7 +612,7 @@ fn gpu_section(
             true,
             "",
         );
-        super::graph::graph_ui(ui, &m, 70.0);
+        open |= super::graph::graph_link(ui, &m, 70.0, hint);
         ui.add_space(6.0);
     }
     if let Some(h) = hist.filter(|h| h.temp.iter().any(|(_, v)| v.is_finite())) {
@@ -589,7 +626,7 @@ fn gpu_section(
             false,
             " °C",
         );
-        super::graph::graph_ui(ui, &m, 90.0);
+        open |= super::graph::graph_link(ui, &m, 90.0, hint);
         ui.add_space(6.0);
     }
     if let Some(h) = hist.filter(|h| h.power.iter().any(|(_, v)| v.is_finite())) {
@@ -603,7 +640,7 @@ fn gpu_section(
             false,
             " W",
         );
-        super::graph::graph_ui(ui, &m, 70.0);
+        open |= super::graph::graph_link(ui, &m, 70.0, hint);
         ui.add_space(6.0);
     }
     let rows = gpu_stat_rows(g);
@@ -624,9 +661,9 @@ fn gpu_section(
         ui.label(egui::RichText::new("Clients").strong());
         let mut clients = g.clients.clone();
         clients.sort_by(|a, b| {
-            b.mem_mib
+            b.mem_bytes
                 .unwrap_or(0)
-                .cmp(&a.mem_mib.unwrap_or(0))
+                .cmp(&a.mem_bytes.unwrap_or(0))
                 .then(a.pid.cmp(&b.pid))
         });
         let extra = clients.len().saturating_sub(12);
@@ -637,17 +674,15 @@ fn gpu_section(
                 .find(|r| r.proc.pid == c.pid)
                 .map(|r| r.proc.display_name())
                 .unwrap_or_else(|| "?".into());
-            let kind = match c.kind {
-                tmog_core::gpu::GpuClientKind::Graphics => "graphics",
-                tmog_core::gpu::GpuClientKind::Compute => "compute",
-            };
-            let mem = c.mem_mib.map(mem_one).unwrap_or_else(|| "-".into());
+            let kind = c.kind_label();
+            let mem = c.mem_bytes.map_or("-".into(), |b| mem_one(b >> 20));
             ui.label(format!("{:>7}  {name}  {kind}  {mem}", c.pid));
         }
         if extra > 0 {
             ui.label(egui::RichText::new(format!("+{extra} more")).weak());
         }
     }
+    open
 }
 
 fn gpu_identity_line(g: &tmog_core::gpu::GpuInfo) -> String {

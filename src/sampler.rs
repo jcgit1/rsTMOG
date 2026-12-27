@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub gpu: Option<GpuInfo>,
     /// Every GPU this host reports (discrete via NVML, integrated via DRM).
     pub gpus: Vec<GpuInfo>,
+    /// Some processes could not be checked for AMD or Intel GPU use.
+    pub gpu_procs_denied: bool,
     /// Per-GPU histories keyed by `GpuInfo.id`: busy %, VRAM %, °C, watts.
     pub gpu_hist: Vec<GpuHist>,
     pub psi_memory: Option<(PsiAvg, Option<PsiAvg>)>,
@@ -150,6 +152,10 @@ pub struct Sampler {
     detail_cursor: usize,
     /// a request arrived since the last tick (else the GUI left the page)
     detail_requested: bool,
+    /// Someone is looking at the GPU Processes page. Finding out who uses a
+    /// GPU means going through every process's open files.
+    pub want_gpu_procs: bool,
+    drm_scanner: tmog_core::drm_clients::Scanner,
     /// first present cpu, for the cpufreq readout (found at identity refresh)
     cpu0: Option<usize>,
     /// pci.ids device names, loaded once (integrated GPUs have no NVML name).
@@ -205,6 +211,8 @@ impl Sampler {
             detail_pids: Vec::new(),
             detail_cursor: 0,
             detail_requested: false,
+            want_gpu_procs: false,
+            drm_scanner: Default::default(),
             cpu0: None,
             pci_names: std::collections::HashMap::new(),
             pci_names_loaded: false,
@@ -424,7 +432,19 @@ impl Sampler {
             self.pci_names = tmog_core::gpu::load_pci_names();
             self.pci_names_loaded = true;
         }
-        let gpus = tmog_core::gpu::collect(root, self.nvml.as_ref(), &self.pci_names);
+        let mut gpus = tmog_core::gpu::collect(root, self.nvml.as_ref(), &self.pci_names);
+        if self.want_gpu_procs {
+            if let Some(nvml) = &self.nvml {
+                nvml.add_client_load(&mut gpus);
+            }
+            let rows = self.snapshot.procs.iter().filter(|r| !r.proc.kthread);
+            let pids: Vec<u32> = rows.map(|r| r.proc.pid).collect();
+            let scan = self.drm_scanner.scan(root, &pids, &mut gpus);
+            self.snapshot.gpu_procs_denied = scan.denied;
+        } else {
+            // an old reading would average the load over the time away
+            self.drm_scanner = Default::default();
+        }
         self.snapshot.gpu = tmog_core::gpu::primary(&gpus).cloned();
         self.snapshot.gpus = gpus;
 

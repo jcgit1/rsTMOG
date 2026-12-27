@@ -325,6 +325,11 @@ across ~700 pids — the process walk (4 files × pid) dominates. Decisions:
 - [x] Summary: GPU row now shows power draw and limit (W)
 - [x] CI: fmt/clippy/tests/self-test/smoke/deny — PASSED (110 tests)
 
+- [x] GPU Processes tab (nvtop's columns), hidden until a GPU graph is
+      double-clicked: NVML per-process load, DRM fdinfo for AMD/Intel
+      (`core/drm_clients.rs`), read only while the tab is on screen.
+      Double-clicking a CPU graph opens Processes
+
 ## TODO
 
 - [ ] Configurable tables (user request, 2026-12-26): on every page that has

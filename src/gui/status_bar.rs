@@ -69,7 +69,7 @@ fn items(s: &Snapshot) -> Vec<Item> {
 }
 
 /// `GPU` or `iGPU`, numbered when there are several of the kind.
-fn gpu_tag(g: &GpuInfo, all: &[GpuInfo]) -> String {
+pub(super) fn gpu_tag(g: &GpuInfo, all: &[GpuInfo]) -> String {
     let same = match g.kind {
         GpuKind::Other => all.len(),
         kind => all.iter().filter(|g| g.kind == kind).count(),
