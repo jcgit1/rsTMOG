@@ -2,6 +2,7 @@
 //! status footer. The live data is in `Sampler`'s `Snapshot`.
 
 pub mod disk_tools;
+mod gpu_procs;
 pub mod graph;
 pub mod inode_watch;
 mod load_meter;
@@ -26,6 +27,7 @@ pub enum Page {
     Network,
     Thermals,
     Processes,
+    GpuProcesses,
     System,
 }
 
@@ -39,6 +41,9 @@ pub struct App {
     /// where settings are saved; tests must not write the user's own
     settings_path: std::path::PathBuf,
     proc_state: proc_table::ProcTableState,
+    gpu_procs: gpu_procs::GpuProcs,
+    /// GPU Processes is in the list on the left
+    gpu_procs_tab: bool,
     /// text to place on the clipboard next update (Copy command line)
     clipboard_text: Option<String>,
     persisted: bool,
@@ -87,6 +92,8 @@ impl App {
             settings: settings.clone(),
             settings_path: tmog_core::settings::default_path(),
             proc_state: proc_table::ProcTableState::from_settings(&settings),
+            gpu_procs: Default::default(),
+            gpu_procs_tab: false,
             clipboard_text: None,
             persisted: false,
             applied_theme: None,
@@ -161,6 +168,8 @@ impl App {
             settings_path: std::env::temp_dir()
                 .join(format!("rstmog-capture-{}", std::process::id()))
                 .join("config.toml"),
+            gpu_procs: Default::default(),
+            gpu_procs_tab: false,
             clipboard_text: None,
             persisted: false,
             applied_theme: None,
@@ -192,6 +201,22 @@ impl App {
     /// Read what the window would fetch in the background (headless capture).
     pub fn load_partitions(&mut self) {
         self.partitions.read_now(&self.snap);
+    }
+
+    /// Wait for the GPU Processes page's data (headless capture). Load needs
+    /// two readings.
+    pub fn load_gpu_procs(&mut self) {
+        self.sampler.request_gpu_procs();
+        let users = self.sampler.snapshot();
+        let clients = users.gpus.iter().flat_map(|g| &g.clients);
+        let pids: Vec<u32> = clients.map(|c| c.pid).collect();
+        self.sampler.request_detail(&pids);
+        let want = self.sampler.snapshot().tick + 5;
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.sampler.snapshot().tick < want && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.pull_snapshot();
     }
 
     /// Open the Tools window for the first disk (headless capture).
@@ -284,7 +309,8 @@ impl eframe::App for App {
         }
         // grab the latest snapshot published by the sampler thread
         self.snap = self.sampler.snapshot();
-        let snap = &*self.snap;
+        let snap = self.snap.clone();
+        let snap = &*snap;
 
         egui::SidePanel::left("nav")
             .default_width(130.0)
@@ -300,8 +326,15 @@ impl eframe::App for App {
                     ("Network", Page::Network),
                     ("Thermals", Page::Thermals),
                     ("Processes", Page::Processes),
+                    ("GPU Processes", Page::GpuProcesses),
                     ("System", Page::System),
                 ] {
+                    if p == Page::GpuProcesses {
+                        if self.gpu_procs_tab {
+                            self.gpu_procs_nav(ui);
+                        }
+                        continue;
+                    }
                     if ui.selectable_label(self.page == p, label).clicked() {
                         self.page = p;
                     }
@@ -440,6 +473,11 @@ impl eframe::App for App {
             };
             let pids =
                 detail_interest(self.proc_state.selected, &self.proc_state.on_screen, &widen);
+            self.sampler.request_detail(&pids);
+        }
+        if self.page == Page::GpuProcesses {
+            self.sampler.request_gpu_procs();
+            let pids = detail_interest(self.proc_state.selected, &self.gpu_procs.on_screen, &[]);
             self.sampler.request_detail(&pids);
         }
         // CPU page core panel: enrich the rows it shows (top 60 by CPU),
@@ -630,10 +668,11 @@ impl App {
         snap: &crate::sampler::Snapshot,
         page: Page,
     ) {
+        let mut open = None;
         match page {
-            Page::Summary => pages::summary_ui(ui, snap),
-            Page::Cpu => pages::cpu_ui(ui, snap, &mut self.cpu_core_panel),
-            Page::Gpu => pages::gpu_ui(ui, snap),
+            Page::Summary => open = pages::summary_ui(ui, snap),
+            Page::Cpu => open = pages::cpu_ui(ui, snap, &mut self.cpu_core_panel),
+            Page::Gpu => open = pages::gpu_ui(ui, snap),
             Page::Memory => pages::memory_ui(ui, snap),
             Page::Disks => {
                 self.partitions.poll(ui.ctx(), snap);
@@ -653,8 +692,37 @@ impl App {
             Page::Network => pages::network_ui(ui, snap),
             Page::Thermals => pages::thermals_ui(ui, snap),
             Page::Processes => proc_table::processes_table_ui(ui, snap, &mut self.proc_state),
+            Page::GpuProcesses => {
+                gpu_procs::ui(ui, snap, &mut self.gpu_procs, &mut self.proc_state)
+            }
             Page::System => pages::system_ui(ui, snap),
         }
+        match open {
+            Some(pages::Open::Processes) => self.page = Page::Processes,
+            Some(pages::Open::GpuProcesses(id)) => {
+                self.gpu_procs.gpu = Some(id);
+                self.gpu_procs_tab = true;
+                self.page = Page::GpuProcesses;
+            }
+            None => {}
+        }
+    }
+
+    /// The GPU Processes entry, with a button that puts it away again.
+    fn gpu_procs_nav(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let here = self.page == Page::GpuProcesses;
+            if ui.selectable_label(here, "GPU Processes").clicked() {
+                self.page = Page::GpuProcesses;
+            }
+            let close = ui.add(egui::Button::new("×").small().frame(false));
+            if close.on_hover_text("Hide this tab").clicked() {
+                self.gpu_procs_tab = false;
+                if here {
+                    self.page = Page::Gpu;
+                }
+            }
+        });
     }
 }
 
@@ -1011,6 +1079,97 @@ mod menu_tests {
             }
         }
         assert!(app.settings.status_hidden.is_empty());
+    }
+
+    /// A window with one GPU of each kind and a process on each.
+    fn gpu_app() -> App {
+        use tmog_core::gpu::GpuClient;
+        let mut app = status_app("gpu-procs");
+        let mut snap = (*app.sampler.snapshot()).clone();
+        let line = vec![(1, 5.0), (2, 9.0)];
+        snap.tick = 2;
+        snap.hist_cpu = line.clone();
+        snap.hist_gpu = Some(line.clone());
+        snap.gpu = Some(snap.gpus[0].clone());
+        for (g, pid) in snap.gpus.iter_mut().zip([1001, 2002]) {
+            g.clients = vec![GpuClient {
+                pid,
+                graphics: true,
+                mem_bytes: Some(300 << 20),
+                ..Default::default()
+            }];
+            snap.gpu_hist.push(crate::sampler::GpuHist {
+                id: g.id.clone(),
+                busy: line.clone(),
+                ..Default::default()
+            });
+        }
+        app.sampler = SamplerHandle::fixed(snap);
+        app
+    }
+
+    /// Double-click just below the nth text that reads `title`.
+    fn double_click_graph(ctx: &egui::Context, app: &mut App, title: &str, nth: usize) -> Texts {
+        // time passes, so this is not a third click on the last place
+        for _ in 0..60 {
+            whole_frame(ctx, app, vec![]);
+        }
+        let seen = whole_frame(ctx, app, vec![]);
+        let mut titles = seen.iter().filter(|(t, _)| t == title);
+        let at = titles.nth(nth).expect(title).1.left_bottom() + egui::vec2(60.0, 40.0);
+        whole_frame(ctx, app, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false, true, false] {
+            whole_frame(ctx, app, vec![button(at, pressed)]);
+        }
+        whole_frame(ctx, app, vec![])
+    }
+
+    #[test]
+    fn double_clicking_a_graph_opens_its_processes() {
+        let ctx = egui::Context::default();
+        let mut app = gpu_app();
+        let seen = whole_frame(&ctx, &mut app, vec![]);
+        assert!(find(&seen, "GPU Processes").is_none(), "hidden at first");
+
+        double_click_graph(&ctx, &mut app, "CPU %", 0);
+        assert_eq!(app.page, Page::Processes);
+        assert!(!app.gpu_procs_tab);
+
+        app.page = Page::Summary;
+        let seen = double_click_graph(&ctx, &mut app, "GPU %", 0);
+        assert_eq!(app.page, Page::GpuProcesses);
+        // the first GPU's process, not the other one's
+        assert!(find(&seen, "1001").is_some() && find(&seen, "2002").is_none());
+
+        app.page = Page::Gpu;
+        let seen = double_click_graph(&ctx, &mut app, "GPU %", 1);
+        assert_eq!(app.page, Page::GpuProcesses);
+        assert!(find(&seen, "2002").is_some() && find(&seen, "1001").is_none());
+
+        // the tab stays until it is put away
+        app.page = Page::Memory;
+        let seen = whole_frame(&ctx, &mut app, vec![]);
+        assert!(find(&seen, "GPU Processes").is_some());
+        let at = find(&seen, "×").expect("close button").center();
+        whole_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        whole_frame(&ctx, &mut app, vec![button(at, true)]);
+        whole_frame(&ctx, &mut app, vec![button(at, false)]);
+        let seen = whole_frame(&ctx, &mut app, vec![]);
+        assert!(find(&seen, "GPU Processes").is_none());
+        assert_eq!(app.page, Page::Memory);
+    }
+
+    #[test]
+    fn one_click_on_a_graph_does_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = gpu_app();
+        whole_frame(&ctx, &mut app, vec![]);
+        let seen = whole_frame(&ctx, &mut app, vec![]);
+        let at = find(&seen, "GPU %").unwrap().left_bottom() + egui::vec2(60.0, 40.0);
+        whole_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        whole_frame(&ctx, &mut app, vec![button(at, true)]);
+        whole_frame(&ctx, &mut app, vec![button(at, false)]);
+        assert_eq!(app.page, Page::Summary);
     }
 
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {

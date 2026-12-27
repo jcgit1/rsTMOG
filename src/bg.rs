@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// Longer than the slowest refresh, so a late frame leaves no gap.
+const GPU_PROCS_FOR: Duration = Duration::from_secs(10);
+
 /// Handle to the background sampler. Dropping the last clone stops the
 /// thread (the stop flag is checked each cycle).
 pub struct SamplerHandle {
@@ -23,6 +26,8 @@ pub struct SamplerHandle {
     /// sampler wakes once per tick, so only the newest request matters: a
     /// new one overwrites whatever the sampler has not picked up yet.
     detail_req: Arc<Mutex<Option<Vec<u32>>>>,
+    /// when the GPU Processes page was last drawn
+    gpu_procs_req: Arc<Mutex<Option<Instant>>>,
     joiner: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -43,6 +48,8 @@ impl SamplerHandle {
         let rate_t = Arc::clone(&rate);
         let detail_req: Arc<Mutex<Option<Vec<u32>>>> = Arc::new(Mutex::new(None));
         let detail_req_t = Arc::clone(&detail_req);
+        let gpu_procs_req: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let gpu_procs_req_t = Arc::clone(&gpu_procs_req);
         let joiner = std::thread::Builder::new()
             .name("rstmog-sampler".into())
             .spawn(move || {
@@ -56,6 +63,8 @@ impl SamplerHandle {
                     if let Some(pids) = req {
                         sampler.request_detail(&pids);
                     }
+                    let asked = gpu_procs_req_t.lock().ok().and_then(|g| *g);
+                    sampler.want_gpu_procs = asked.is_some_and(|t| t.elapsed() < GPU_PROCS_FOR);
                     sampler.tick();
                     *shared_t.write().unwrap() = Arc::new(sampler.snapshot.clone());
                     let period = Duration::from_millis(rate_t.load(Ordering::Relaxed) as u64);
@@ -76,6 +85,7 @@ impl SamplerHandle {
             stop,
             refresh_ms: rate,
             detail_req,
+            gpu_procs_req,
             joiner: Some(joiner),
         }
     }
@@ -89,6 +99,7 @@ impl SamplerHandle {
             stop: Arc::new(AtomicBool::new(false)),
             refresh_ms: Arc::new(AtomicU32::new(1000)),
             detail_req: Arc::new(Mutex::new(None)),
+            gpu_procs_req: Arc::new(Mutex::new(None)),
             joiner: None,
         }
     }
@@ -104,6 +115,14 @@ impl SamplerHandle {
     pub fn request_detail(&self, pids: &[u32]) {
         if let Ok(mut g) = self.detail_req.lock() {
             *g = Some(pids.to_vec());
+        }
+    }
+
+    /// Collect who uses each GPU, for a while. Asked again on every frame
+    /// that shows it, so it stops by itself.
+    pub fn request_gpu_procs(&self) {
+        if let Ok(mut g) = self.gpu_procs_req.lock() {
+            *g = Some(Instant::now());
         }
     }
 

@@ -85,7 +85,7 @@ impl ProcTableState {
 }
 
 /// Space between a cell's text and the column edges.
-const CELL_PAD: f32 = 6.0;
+pub(super) const CELL_PAD: f32 = 6.0;
 
 /// Columns left to right, with the order `Widths` uses.
 const COLUMNS: [(&str, SortKey); 6] = [
@@ -120,21 +120,18 @@ fn column_widths(avail: f32, char_w: f32, tree: bool) -> Widths {
 }
 
 /// Header text with the sort arrow appended when this column is active.
-fn header_label(label: &str, key: SortKey, st: &ProcTableState) -> String {
-    let arrow = if st.sort == key {
-        match st.dir {
-            SortDir::Asc => " ▲",
-            SortDir::Desc => " ▼",
-        }
-    } else {
-        ""
+pub(super) fn with_arrow(label: &str, active: bool, dir: SortDir) -> String {
+    let arrow = match (active, dir) {
+        (false, _) => "",
+        (true, SortDir::Asc) => " ▲",
+        (true, SortDir::Desc) => " ▼",
     };
     format!("{label}{arrow}")
 }
 
 /// Paint one cell's text, cut with an ellipsis at the column edge. Returns
 /// whether it was cut.
-fn paint_cell(
+pub(super) fn paint_cell(
     ui: &egui::Ui,
     cell: egui::Rect,
     text: String,
@@ -158,7 +155,7 @@ fn paint_cell(
 }
 
 /// The cells of a row, left to right, skipping hidden columns.
-fn cells(row: egui::Rect, widths: &Widths) -> impl Iterator<Item = (usize, egui::Rect)> {
+pub(super) fn cells(row: egui::Rect, widths: &[f32]) -> impl Iterator<Item = (usize, egui::Rect)> {
     let mut x = row.left();
     widths
         .iter()
@@ -243,7 +240,8 @@ pub fn processes_table_ui(ui: &mut egui::Ui, s: &Snapshot, st: &mut ProcTableSta
             click = Some(key);
         }
         let color = ui.visuals().strong_text_color();
-        paint_cell(ui, rect, header_label(label, key, st), &font, color, false);
+        let text = with_arrow(label, st.sort == key, st.dir);
+        paint_cell(ui, rect, text, &font, color, false);
     }
     ui.painter()
         .rect_stroke(head, 0.0, border, egui::StrokeKind::Inside);
@@ -370,7 +368,7 @@ fn draw_row(
     }
 }
 
-fn mem_h(bytes: u64) -> String {
+pub(super) fn mem_h(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * MIB;
     if bytes >= 10 * GIB {
@@ -383,7 +381,7 @@ fn mem_h(bytes: u64) -> String {
 }
 
 /// Row text color by process state: zombies red, stopped amber.
-fn row_color(v: &egui::Visuals, state: char) -> egui::Color32 {
+pub(super) fn row_color(v: &egui::Visuals, state: char) -> egui::Color32 {
     match (state, v.dark_mode) {
         ('Z' | 'X', true) => egui::Color32::from_rgb(220, 90, 90),
         ('Z' | 'X', false) => egui::Color32::from_rgb(180, 40, 40),
@@ -396,7 +394,7 @@ fn row_color(v: &egui::Visuals, state: char) -> egui::Color32 {
 
 /// Right-click menu for one row. Rendered by egui's popup machinery, so it
 /// stays open across frames until an item is chosen or the user clicks away.
-fn row_menu(ui: &mut egui::Ui, r: &Row, st: &mut ProcTableState) {
+pub(super) fn row_menu(ui: &mut egui::Ui, r: &Row, st: &mut ProcTableState) {
     let target = ProcRef {
         pid: r.proc.pid,
         starttime: r.proc.starttime,

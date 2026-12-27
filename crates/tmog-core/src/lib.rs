@@ -11,6 +11,8 @@ pub mod cpuinfo;
 pub mod diskstats;
 #[cfg(target_os = "linux")]
 pub mod disktools;
+#[cfg(target_os = "linux")]
+pub mod drm_clients;
 pub mod fs;
 pub mod gpu;
 pub mod hwmon;

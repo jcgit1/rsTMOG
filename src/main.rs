@@ -430,6 +430,7 @@ fn main() -> anyhow::Result<()> {
                 Some("network") => gui::Page::Network,
                 Some("thermals") => gui::Page::Thermals,
                 Some("processes") => gui::Page::Processes,
+                Some("gpu-processes") => gui::Page::GpuProcesses,
                 Some("system") => gui::Page::System,
                 Some(other) => {
                     eprintln!("unknown page: {other}");
@@ -462,6 +463,9 @@ fn main() -> anyhow::Result<()> {
             if name.as_deref() == Some("disk-tools") {
                 app.open_disk_tools();
             }
+            if page == gui::Page::GpuProcesses {
+                app.load_gpu_procs();
+            }
             headless::capture(&mut app, page, &out)?;
             println!("captured {page:?} -> {}", out.display());
         }
@@ -482,7 +486,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            app.pull_snapshot();
+            app.load_gpu_procs();
             let pages = [
                 ("summary", gui::Page::Summary),
                 ("cpu", gui::Page::Cpu),
@@ -492,6 +496,7 @@ fn main() -> anyhow::Result<()> {
                 ("network", gui::Page::Network),
                 ("thermals", gui::Page::Thermals),
                 ("processes", gui::Page::Processes),
+                ("gpu-processes", gui::Page::GpuProcesses),
                 ("system", gui::Page::System),
             ];
             let outdir = private_temp_dir("rstmog-smoke")?;
@@ -595,6 +600,18 @@ fn main() -> anyhow::Result<()> {
                     n.sample(0);
                 }
             });
+            {
+                let nvml = tmog_core::gpu::Nvml::new();
+                let mut gpus = tmog_core::gpu::collect(root, nvml.as_ref(), &Default::default());
+                time_it!("gpu-client-load", {
+                    if let Some(n) = &nvml {
+                        n.add_client_load(&mut gpus);
+                    }
+                });
+                let pids = tmog_core::process::list_pids(root);
+                let mut scanner = tmog_core::drm_clients::Scanner::default();
+                time_it!("gpu-client-scan", scanner.scan(root, &pids, &mut gpus));
+            }
             time_it!("psi x2", {
                 let _ = tmog_core::pressure::collect_pressure(root, "memory");
                 let _ = tmog_core::pressure::collect_pressure(root, "io");
