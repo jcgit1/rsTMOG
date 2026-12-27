@@ -115,11 +115,7 @@ pub fn show(
                         ui.label(t);
                     }
                     Content::Load(l) => {
-                        let threads = match s.per_core.len() {
-                            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-                            n => n,
-                        };
-                        load_meter::load_ui(ui, l, threads);
+                        load_meter::load_ui(ui, l, load_meter::threads(s));
                     }
                 }
             }

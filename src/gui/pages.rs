@@ -161,7 +161,7 @@ pub fn summary_ui(ui: &mut egui::Ui, s: &Snapshot) -> Option<Open> {
             }
             if let Some(l) = s.load {
                 ui.label("Load");
-                ui.label(format!("{:.2}  {:.2}  {:.2}", l.one, l.five, l.fifteen));
+                super::load_meter::load_row(ui, &l, super::load_meter::threads(s));
                 ui.end_row();
             }
         });
