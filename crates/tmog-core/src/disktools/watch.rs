@@ -136,4 +136,20 @@ mod tests {
         assert_eq!(disk_id(&root, "sdc"), "name:sdc");
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn title_uses_the_model_when_sysfs_has_one() {
+        let named = DiskRoom {
+            name: "sda".into(),
+            id: "naa.1".into(),
+            model: Some("Example Disk".into()),
+            rooms: Vec::new(),
+        };
+        assert_eq!(named.title(), "sda (Example Disk)");
+        let bare = DiskRoom {
+            model: None,
+            ..named
+        };
+        assert_eq!(bare.title(), "sda");
+    }
 }

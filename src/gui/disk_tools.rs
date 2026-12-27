@@ -1247,6 +1247,33 @@ Group 1: (Blocks 32768-65535) csum 0xf732 [INODE_UNINIT, ITABLE_ZEROED]
         assert!(!draw(&mut t).contains("password was not given"));
     }
 
+    #[test]
+    fn room_wording_rounds_down_and_names_what_is_left() {
+        assert_eq!(room_percent(12.9), "12%");
+        assert_eq!(room_percent(4.29), "4.2%");
+        assert_eq!(
+            room_left(&FileRoom::Inodes {
+                total: 100_000,
+                free: 4_200
+            }),
+            "4.2% inodes free (4,200 of 100,000)"
+        );
+        assert_eq!(room_left(&FileRoom::NoLimit), "-");
+        let v = volume("ext4");
+        assert!(file_room_advice(&v, &FileRoom::NoLimit).is_none());
+        let low = FileRoom::Inodes {
+            total: 100,
+            free: 4,
+        };
+        let advice = file_room_advice(&v, &low).unwrap();
+        assert!(
+            advice.contains("New files may fail at any time"),
+            "{advice}"
+        );
+        let warn = file_room_warning(&v, &low).unwrap();
+        assert!(warn.starts_with("/:"), "{warn}");
+    }
+
     fn info() -> Info {
         let space = |total: u64, used: u64, files| space::Space {
             total: total << 30,

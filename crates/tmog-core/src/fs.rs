@@ -78,4 +78,19 @@ mod tests {
         // themselves (documented behavior, tests pin it).
         assert_eq!(names, vec!["cpu0", "cpu1", "cpu10"]);
     }
+
+    #[test]
+    fn invalid_utf8_is_replaced_and_a_bad_u64_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("rstmog-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("name"), b"ok\xffname\n").unwrap();
+        std::fs::write(dir.join("bad"), "not-a-number\n").unwrap();
+        let text = read_under(&dir, "name").unwrap();
+        assert!(text.contains('\u{FFFD}'), "{text:?}");
+        assert!(text.starts_with("ok"));
+        let err = read_u64_under(&dir, "bad").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

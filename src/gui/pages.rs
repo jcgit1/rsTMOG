@@ -1805,4 +1805,100 @@ mod tests {
             "kernel field name is not the readout\n{joined}"
         );
     }
+
+    #[test]
+    fn formatters_cover_missing_values_and_unit_steps() {
+        assert_eq!(dash(None, "%"), "-");
+        assert_eq!(dash(Some(6.14), "%"), "6.1%");
+        assert_eq!(gib(2 * 1024 * 1024), "2.0 GiB");
+        assert_eq!(rate_mb(None), "-");
+        assert_eq!(rate_mb(Some(f64::NAN)), "-");
+        assert_eq!(rate_mb(Some(1_500_000.0)), "1.5 MB/s");
+        assert_eq!(fmt_stall(500), "500 us");
+        assert_eq!(fmt_stall(1_500), "1.5 ms");
+        assert_eq!(fmt_stall(10_937_000), "10.9s");
+        assert_eq!(fmt_stall(90_000_000), "1m 30s");
+        assert_eq!(
+            clock_line(Some(1400), Some(2100)).as_deref(),
+            Some("1400 / 2100 MHz")
+        );
+        assert_eq!(
+            clock_line(Some(1400), Some(1400)).as_deref(),
+            Some("1400 MHz")
+        );
+        assert_eq!(
+            clock_line(None, Some(2100)).as_deref(),
+            Some("max 2100 MHz")
+        );
+        assert_eq!(clock_line(None, None), None);
+        assert_eq!(
+            power_line(Some(8.25), Some(45.0)).as_deref(),
+            Some("8.25 W / 45 W")
+        );
+        assert_eq!(power_line(None, Some(45.0)).as_deref(), Some("limit 45 W"));
+        assert_eq!(fmt_watts(9.5), "9.50 W");
+        assert_eq!(fmt_watts(10.0), "10 W");
+        assert_eq!(
+            pcie_traffic(Some(2000), None).as_deref(),
+            Some("rx 2.0 MB/s  tx -")
+        );
+        assert_eq!(pcie_traffic(None, None), None);
+        assert_eq!(kib_rate(100), "100 KB/s");
+        assert_eq!(mem_pair(Some(512), Some(1024)), "0.5 / 1.0 GiB");
+        assert_eq!(mem_pair(Some(256), Some(512)), "256 / 512 MiB");
+        assert_eq!(mem_pair(Some(2048), None), "2.0 GiB used");
+        assert_eq!(mem_pair(None, None), "-");
+    }
+
+    #[test]
+    fn gpu_identity_and_stat_rows_omit_missing_readings() {
+        let g = tmog_core::gpu::GpuInfo {
+            kind: tmog_core::gpu::GpuKind::Integrated,
+            driver: "amdgpu".into(),
+            pci: Some("0000:6b:00.0".into()),
+            graphics_clock_mhz: Some(1400),
+            graphics_clock_max_mhz: Some(2100),
+            power_draw_w: Some(12.0),
+            temp_c: Some(61.0),
+            ..Default::default()
+        };
+        assert_eq!(gpu_identity_line(&g), "integrated · amdgpu · 0000:6b:00.0");
+        let rows = gpu_stat_rows(&g);
+        assert!(
+            rows.iter()
+                .any(|(k, v)| k == "Graphics clock" && v == "1400 / 2100 MHz")
+        );
+        assert!(rows.iter().any(|(k, v)| k == "Power" && v == "12 W"));
+        assert!(rows.iter().any(|(k, v)| k == "Temperature" && v == "61 °C"));
+        assert!(!rows.iter().any(|(k, _)| k == "Fan"));
+        let mut p = tmog_core::process::parse_stat(
+            "7 (sh) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0",
+        )
+        .unwrap();
+        assert_eq!(user_or_uid(&p), "");
+        p.uid = Some(1000);
+        assert_eq!(user_or_uid(&p), "uid 1000");
+        p.user = Some("jcain".into());
+        assert_eq!(user_or_uid(&p), "jcain");
+        let bare = gpu_summary_line(&tmog_core::gpu::GpuInfo {
+            name: "Example".into(),
+            ..Default::default()
+        });
+        assert_eq!(bare, "Example — - busy, -");
+    }
+
+    #[test]
+    fn hist_model_uses_percent_scale_or_a_padded_band() {
+        let c = egui::Color32::WHITE;
+        let pct = hist_model("cpu", c, &[(1, 10.0), (2, 40.0)], WINDOW, true, "");
+        assert!(pct.percent_mode);
+        assert_eq!(pct.newest_tick, 2);
+        assert!(pct.band.is_none());
+        let temp = hist_model("t", c, &[(1, 58.0), (2, 64.0)], WINDOW, false, "°C");
+        assert!(!temp.percent_mode);
+        let (lo, hi) = temp.band.expect("rate graphs get a band");
+        assert!(lo < 58.0 && hi > 64.0, "{lo}..{hi}");
+        let idle = hist_model("t", c, &[], WINDOW, false, "°C");
+        assert!(idle.band.is_none());
+    }
 }

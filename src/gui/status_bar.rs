@@ -161,3 +161,83 @@ pub fn show(
         });
     changed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tmog_core::gpu::GpuKind;
+
+    fn gpu(id: &str, index: u32, kind: GpuKind) -> GpuInfo {
+        GpuInfo {
+            id: id.into(),
+            index,
+            kind,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gpu_tags_number_only_when_several_share_a_kind() {
+        let one = [gpu("d", 0, GpuKind::Discrete)];
+        assert_eq!(gpu_tag(&one[0], &one), "GPU");
+        let igpu = [gpu("i", 0, GpuKind::Integrated)];
+        assert_eq!(gpu_tag(&igpu[0], &igpu), "iGPU");
+        let mixed = [
+            gpu("d0", 0, GpuKind::Discrete),
+            gpu("d1", 1, GpuKind::Discrete),
+            gpu("i0", 0, GpuKind::Integrated),
+        ];
+        assert_eq!(gpu_tag(&mixed[0], &mixed), "GPU0");
+        assert_eq!(gpu_tag(&mixed[1], &mixed), "GPU1");
+        assert_eq!(gpu_tag(&mixed[2], &mixed), "iGPU");
+        let other = [gpu("a", 0, GpuKind::Other), gpu("b", 1, GpuKind::Other)];
+        assert_eq!(gpu_tag(&other[1], &other), "GPU1");
+    }
+
+    #[test]
+    fn items_follow_what_the_snapshot_has() {
+        let s = Snapshot {
+            uptime_s: Some(90.0),
+            load: Some(LoadAvg {
+                one: 1.0,
+                five: 1.0,
+                fifteen: 1.0,
+                running: 1,
+                total: 2,
+            }),
+            gpus: vec![GpuInfo {
+                id: "0000:01:00.0".into(),
+                name: "Example".into(),
+                busy_percent: Some(12.4),
+                temp_c: Some(61.0),
+                ..Default::default()
+            }],
+            cpu_temp: Some(tmog_core::hwmon::Reading {
+                chip: "k10temp".into(),
+                label: "Tctl".into(),
+                kind: tmog_core::hwmon::SensorKind::Temp,
+                value: 55.0,
+            }),
+            ..Snapshot::default()
+        };
+        let keys: Vec<_> = items(&s).into_iter().map(|i| i.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "uptime",
+                "load",
+                "processes",
+                "gpu 0000:01:00.0",
+                "cpu_temperature"
+            ]
+        );
+        let text = match &items(&s)[3].content {
+            Content::Text(t) => t.clone(),
+            Content::Load(_) => panic!("gpu item should be text"),
+        };
+        assert_eq!(text, "GPU 12% 61°C");
+        let empty = items(&Snapshot::default());
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].key, "processes");
+    }
+}

@@ -443,4 +443,36 @@ mod tests {
         assert_eq!(order(SortDir::Desc), [3, 1, 2]);
         assert_eq!(order(SortDir::Asc), [1, 3, 2]);
     }
+
+    #[test]
+    fn cells_and_filter_cover_a_missing_process_row() {
+        assert_eq!(percent(None), "-");
+        assert_eq!(percent(Some(12.4)), "12");
+        let gpu = GpuInfo {
+            mem_total_mib: Some(8),
+            kind: tmog_core::gpu::GpuKind::Discrete,
+            ..Default::default()
+        };
+        let client = GpuClient {
+            pid: 42,
+            mem_bytes: Some(2 << 20),
+            gpu_percent: Some(7.0),
+            graphics: true,
+            ..Default::default()
+        };
+        let e = Entry {
+            gpu: &gpu,
+            tag: "GPU".into(),
+            client: &client,
+            row: None,
+        };
+        assert_eq!(cell_text(&e, Col::Pid, 80.0), "42");
+        assert_eq!(cell_text(&e, Col::Name, 80.0), "-");
+        assert_eq!(cell_text(&e, Col::Type, 80.0), "graphics");
+        assert_eq!(cell_text(&e, Col::Load, 80.0), "7");
+        assert!(cell_text(&e, Col::Memory, 80.0).contains("2 MiB"));
+        assert!(matches(&e, "42"));
+        assert!(!matches(&e, "fire"));
+        assert!(matches(&e, ""));
+    }
 }

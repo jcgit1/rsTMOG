@@ -334,4 +334,57 @@ mod tests {
             assert_eq!(tr.depth, 0); // both at root
         }
     }
+
+    #[test]
+    fn cpu_percent_clamps_and_sorts_cover_the_other_keys() {
+        let a = proc(1, 0, "x", 100, 1);
+        let b = proc(1, 0, "x", 2000, 1);
+        assert_eq!(cpu_percent(&a, &b, 100), Some(100.0));
+
+        let mut rows = vec![
+            row(30, 1, "c", 0, Some(1.0)),
+            row(10, 1, "a", 0, Some(9.0)),
+            row(20, 1, "b", 0, None),
+        ];
+        rows[0].proc.rss_bytes = 300;
+        rows[1].proc.rss_bytes = 100;
+        rows[2].proc.rss_bytes = 200;
+        rows[0].proc.threads = 3;
+        rows[1].proc.threads = 1;
+        rows[2].proc.threads = 2;
+        rows[1].proc.cmdline = vec!["/bin/a".into()];
+        rows[2].proc.cmdline = vec!["/bin/b".into()];
+
+        sort_rows(&mut rows, SortKey::Pid, SortDir::Asc);
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        sort_rows(&mut rows, SortKey::Mem, SortDir::Desc);
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![30, 20, 10]
+        );
+        sort_rows(&mut rows, SortKey::Threads, SortDir::Asc);
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        sort_rows(&mut rows, SortKey::Command, SortDir::Asc);
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        sort_rows(&mut rows, SortKey::Command, SortDir::Desc);
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![20, 10, 30]
+        );
+        sort_rows(&mut rows, SortKey::Cpu, SortDir::Desc);
+        // None cpu is treated as 0, so it sorts last when descending
+        assert_eq!(
+            rows.iter().map(|r| r.proc.pid).collect::<Vec<_>>(),
+            vec![10, 30, 20]
+        );
+    }
 }

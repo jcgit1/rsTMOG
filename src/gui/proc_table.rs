@@ -488,4 +488,40 @@ mod tests {
         );
         assert_eq!((a[1], b[5] - a[5]), (b[1], 1000.0));
     }
+
+    #[test]
+    fn memory_and_sort_arrows_read_as_the_table_shows_them() {
+        assert_eq!(mem_h(512), "0 KiB");
+        assert_eq!(mem_h(2 * 1024 * 1024), "2 MiB");
+        assert_eq!(mem_h(10 * 1024 * 1024 * 1024), "10.0 GiB");
+        assert_eq!(with_arrow("cpu%", false, SortDir::Desc), "cpu%");
+        assert_eq!(with_arrow("cpu%", true, SortDir::Asc), "cpu% ▲");
+        assert_eq!(with_arrow("cpu%", true, SortDir::Desc), "cpu% ▼");
+    }
+
+    #[test]
+    fn hidden_columns_are_skipped_and_settings_round_trip() {
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 10.0));
+        let shown: Vec<usize> = cells(row, &[10.0, 0.0, 20.0]).map(|(i, _)| i).collect();
+        assert_eq!(shown, vec![0, 2]);
+
+        let mut s = tmog_core::settings::Settings {
+            proc_sort: "mem".into(),
+            proc_sort_desc: false,
+            proc_tree: true,
+            proc_follow: true,
+            ..Default::default()
+        };
+        let st = ProcTableState::from_settings(&s);
+        assert_eq!(st.sort, SortKey::Mem);
+        assert_eq!(st.dir, SortDir::Asc);
+        assert!(st.tree && st.follow);
+        s.proc_sort = "nope".into();
+        assert_eq!(ProcTableState::from_settings(&s).sort, SortKey::Cpu);
+        let mut back = tmog_core::settings::Settings::default();
+        st.persist_into(&mut back);
+        assert_eq!(back.proc_sort, "mem");
+        assert!(!back.proc_sort_desc);
+        assert!(back.proc_tree && back.proc_follow);
+    }
 }

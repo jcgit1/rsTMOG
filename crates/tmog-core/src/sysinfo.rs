@@ -112,4 +112,21 @@ mod tests {
         assert_eq!(format_uptime(90061.0), "1d 1h 1m");
         assert_eq!(format_uptime(-5.0), "0m 0s");
     }
+
+    #[test]
+    fn missing_files_use_fallbacks() {
+        let root = std::env::temp_dir().join(format!("rstmog-sysinfo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let si = collect(&root);
+        assert_eq!(si.hostname, "unknown");
+        assert_eq!(si.sysname, "Linux");
+        assert_eq!(si.release, "");
+        assert_eq!(si.distro, "Linux");
+        assert!(si.boot_time.is_none());
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/os-release"), "PRETTY_NAME=Bare\n").unwrap();
+        assert_eq!(collect(&root).distro, "Bare");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

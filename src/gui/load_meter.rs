@@ -133,6 +133,16 @@ mod tests {
         assert_eq!(c(33.0), Shade::Over);
     }
 
+    #[test]
+    fn thread_count_comes_from_the_snapshot_when_it_has_cores() {
+        let s = crate::sampler::Snapshot {
+            per_core: vec![("cpu0".into(), Some(1.0)), ("cpu1".into(), Some(2.0))],
+            ..Default::default()
+        };
+        assert_eq!(threads(&s), 2);
+        assert!(threads(&crate::sampler::Snapshot::default()) >= 1);
+    }
+
     /// The meters after a number must stay put when it gains a digit.
     #[test]
     fn numbers_do_not_push_the_meters_around() {

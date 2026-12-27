@@ -65,3 +65,24 @@ pub enum TrayEvent {
     Quit,
     SetRefresh(u32),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_themes_pick_the_palette_and_embedded_icons_decode() {
+        assert!(!want_dark("light"));
+        assert!(want_dark("green"));
+        assert!(want_dark("amber"));
+        assert!(want_dark("blue"));
+        assert!(want_dark("mono"));
+        let dark = window_icon("green");
+        assert_eq!((dark.width, dark.height), (64, 64));
+        assert_eq!(dark.rgba.len(), 64 * 64 * 4);
+        let light = window_icon("light");
+        assert_eq!((light.width, light.height), (64, 64));
+        assert_ne!(dark.rgba, light.rgba);
+        let _ = tray_icon("light");
+    }
+}
