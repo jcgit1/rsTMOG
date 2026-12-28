@@ -117,11 +117,9 @@ fn by<T: PartialOrd>(a: Option<T>, b: Option<T>, dir: SortDir) -> Ordering {
 fn compare(a: &Entry, b: &Entry, col: Col, dir: SortDir) -> Ordering {
     let name = |e: &Entry| e.row.map(|r| r.proc.display_name().to_lowercase());
     let user = |e: &Entry| e.row.and_then(|r| r.proc.user.clone());
-    let command = |e: &Entry| {
-        e.row
-            .map(|r| r.proc.cmdline.clone())
-            .filter(|c| !c.is_empty())
-    };
+    fn command<'a>(e: &Entry<'a>) -> Option<(&'a str, &'a [String])> {
+        e.row.and_then(|r| r.proc.command_key())
+    }
     let (x, y) = (a.client, b.client);
     let ord = match col {
         Col::Pid => by(Some(x.pid), Some(y.pid), dir),

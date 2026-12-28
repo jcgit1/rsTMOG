@@ -210,6 +210,10 @@ paused while the dump is written, then carries on. Dumps go to
 `~/rstmog-dumps` unless you pick another folder, and only you can read them:
 they can hold passwords and other private data, so take care when sharing one.
 
+**Open in gdb** opens the finished dump in a terminal window. rsTMOG uses the
+terminal named in `$TERMINAL`, then `xdg-terminal-exec`, then your desktop's
+own, then any other common one it finds.
+
 ## Disk report
 
 Read and write rates come from `/proc/diskstats`. The model and SSD/HDD

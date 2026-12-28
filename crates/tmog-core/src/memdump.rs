@@ -62,6 +62,8 @@ pub struct Dump {
     pub bytes: u64,
     /// Some regions could not be read and are zeros.
     pub partial: bool,
+    /// The program that was running, for a debugger to read symbols from.
+    pub program: Option<PathBuf>,
 }
 
 /// `firefox-1234-20261226T151200Z.core`
@@ -116,6 +118,16 @@ pub fn needs_password(uid: Option<u32>) -> bool {
     uid != me || scope.is_ok_and(|s| s.trim() != "0")
 }
 
+/// The file `pid` is running. None when that is not ours to know (another
+/// user's process), or when its path leads to something else from here: the
+/// program was updated or deleted since, or runs in a container.
+fn program(pid: u32) -> Option<PathBuf> {
+    let link = PathBuf::from(format!("/proc/{pid}/exe"));
+    let path = std::fs::read_link(&link).ok()?;
+    let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    (id(&path)? == id(&link)?).then_some(path)
+}
+
 fn failed(why: impl Into<String>) -> RunError {
     RunError::Failed(why.into())
 }
@@ -151,6 +163,8 @@ pub fn create(
     }
     let (out, part) = new_file(dir, file)
         .map_err(|e| failed(format!("Could not create a file in {}: {e}", dir.display())))?;
+    // read now: the process may be gone once the dump is written
+    let program = program(target.pid);
     let mut res = attempt(target, needs_password(uid), dir, &out, cancel, on);
     if !needs_password(uid)
         && matches!(&res, Err(RunError::Failed(w)) if w.contains("not permitted"))
@@ -168,6 +182,7 @@ pub fn create(
             path,
             bytes: size_on_disk(&out),
             partial,
+            program,
         })
     });
     if let (Err(_), Some(p)) = (&res, &part) {
@@ -424,6 +439,35 @@ mod tests {
             eprintln!("skipped: gdb is not installed");
         }
         ok
+    }
+
+    #[test]
+    fn the_program_is_known_until_its_file_changes() {
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(program(std::process::id()), Some(own));
+        assert_eq!(program(u32::MAX), None);
+
+        let copy = std::env::temp_dir().join(format!("rstmog-program-{}", std::process::id()));
+        std::fs::copy("/bin/sleep", &copy).unwrap();
+        // another test forking at this moment can hold the copy open for
+        // writing, and then it cannot run yet
+        let mut child = loop {
+            match std::process::Command::new(&copy).arg("60").spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                r => break r.unwrap(),
+            }
+        };
+        assert_eq!(program(child.id()), Some(copy.canonicalize().unwrap()));
+        // an update puts a new file at the same path
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(program(child.id()), None);
+        std::fs::write(&copy, "new").unwrap();
+        assert_eq!(program(child.id()), None);
+        std::fs::remove_file(&copy).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

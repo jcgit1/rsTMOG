@@ -38,6 +38,13 @@ pub struct Proc {
     /// argv, NUL-separated in procfs. Empty both before the slow tier
     /// has read it and for kernel threads; `kthread` tells those apart.
     pub cmdline: Vec<String>,
+    /// Full path of the program file. None before the slow tier has read
+    /// it, for kernel threads, and for processes of other users, which only
+    /// root may ask about.
+    pub exe: Option<String>,
+    /// `cmdline` and `exe` have been read, so when both are empty there is
+    /// nothing to show rather than nothing yet.
+    pub command_read: bool,
     /// `PF_KTHREAD` in stat field 9. Set on the cheap pass, so a row
     /// whose cmdline has not been read yet is not drawn as a kernel thread.
     pub kthread: bool,
@@ -63,6 +70,11 @@ impl Proc {
         if let Some(exe) = self.cmdline.first()
             && !exe.is_empty()
         {
+            if runs_itself(exe)
+                && let Some(real) = &self.exe
+            {
+                return visible_name(real.rsplit('/').next().unwrap_or(real));
+            }
             // Chromium apps join their whole command line into argv[0].
             // The path ends at the first space when what precedes it is
             // the program the kernel names (paths can hold spaces too).
@@ -83,24 +95,105 @@ impl Proc {
         }
     }
 
-    /// The command line on one line, cleaned like [`Self::display_name`].
-    /// None when there is none: a kernel thread, an exited process, or one
-    /// the slow tier has not read yet. Cut at `max` characters; some run
+    /// The command line on one line, cleaned like [`Self::display_name`],
+    /// starting with the full path of the program where that is known.
+    /// Where there is no command, the reason, in parentheses. None only
+    /// until the slow tier has read it. Cut at `max` characters; some run
     /// to megabytes.
+    ///
+    /// A program may be started by a bare name (`node app.js`) or replace
+    /// its command line with a title (`nginx: master process`). The path
+    /// takes the place of the former and goes in front of the latter:
+    /// `/usr/bin/node app.js`, `/usr/bin/nginx (nginx: master process)`.
     pub fn display_command(&self, max: usize) -> Option<String> {
-        if self.cmdline.is_empty() {
-            return None;
-        }
-        let chars = self
-            .cmdline
-            .iter()
-            .enumerate()
-            .flat_map(|(i, a)| (i > 0).then_some(' ').into_iter().chain(a.chars()))
+        let (path, open, first, close) = match (self.cmdline.first(), &self.exe) {
+            (None, None) => return self.why_no_command().map(Into::into),
+            (None, Some(exe)) => (exe.as_str(), "", "", ""),
+            (Some(a), None) => ("", "", a.as_str(), ""),
+            (Some(a), Some(_)) if has_full_path(a) => ("", "", a.as_str(), ""),
+            (Some(a), Some(exe)) => match after_program_name(a, exe) {
+                Some(rest) => (exe.as_str(), "", rest, ""),
+                None => (exe.as_str(), " (", a.as_str(), ")"),
+            },
+        };
+        let args = self.cmdline.iter().skip(1);
+        let chars = [path, open, first]
+            .into_iter()
+            .flat_map(str::chars)
+            .chain(args.flat_map(|a| std::iter::once(' ').chain(a.chars())))
+            .chain(close.chars())
             // a newline or tab inside an argument still separates words
             .map(|c| if c.is_whitespace() { ' ' } else { c })
             .filter(|c| !spoofs_table_text(*c));
         Some(chars.take(max).collect())
     }
+
+    fn why_no_command(&self) -> Option<&'static str> {
+        if self.kthread {
+            Some("(kernel thread)")
+        } else if "ZX".contains(self.state) {
+            Some("(exited, waiting for its parent)")
+        } else if self.command_read {
+            Some("(no command line; only root can see the program's path)")
+        } else {
+            None
+        }
+    }
+
+    /// What [`Self::display_command`] shows, for sorting: the program, then
+    /// the command line. None when there is no command.
+    pub fn command_key(&self) -> Option<(&str, &[String])> {
+        let first = self.cmdline.first().map(String::as_str);
+        let program = match first {
+            Some(a) if has_full_path(a) => Some(a),
+            _ => self.exe.as_deref().or(first),
+        };
+        program.map(|p| (p, self.cmdline.as_slice()))
+    }
+
+    /// Read `cmdline` and the program's path. What cannot be read keeps its
+    /// last value.
+    pub fn read_command(&mut self, root: &Path) {
+        let base = root.join(format!("proc/{}", self.pid));
+        if let Ok(b) = std::fs::read(base.join("cmdline")) {
+            self.cmdline = parse_cmdline(&b);
+            self.command_read = true;
+        }
+        if let Ok(p) = std::fs::read_link(base.join("exe")) {
+            let p = p.to_string_lossy();
+            // the kernel's mark for a file that was removed or updated
+            self.exe = Some(p.strip_suffix(" (deleted)").unwrap_or(&p).to_string());
+        }
+    }
+}
+
+/// How Chromium, Electron and container tools start copies of themselves.
+/// It says nothing about which program that is.
+fn runs_itself(argv0: &str) -> bool {
+    argv0.split(' ').next() == Some("/proc/self/exe")
+}
+
+fn has_full_path(argv0: &str) -> bool {
+    argv0.starts_with('/') && !runs_itself(argv0)
+}
+
+/// What follows the program's name in argv[0], usually nothing. None when
+/// argv[0] is not a name for `exe`.
+fn after_program_name<'a>(argv0: &'a str, exe: &str) -> Option<&'a str> {
+    let base = |p: &'a str| p.rsplit('/').next().unwrap_or(p);
+    let file = exe.rsplit('/').next().unwrap_or(exe);
+    // a login shell's name starts with a dash, and `python3` runs
+    // `python3.14`
+    let names_it = |p: &'a str| {
+        let name = base(p.trim_start_matches('-'));
+        !name.is_empty() && file.starts_with(name)
+    };
+    if names_it(argv0) || argv0 == "/proc/self/exe" {
+        return Some("");
+    }
+    // a whole command line joined into argv[0]
+    let (name, _) = argv0.split_once(" -")?;
+    (names_it(name) || name == "/proc/self/exe").then(|| &argv0[name.len()..])
 }
 
 /// Characters that change how the rest of a cell is drawn, rather than
@@ -176,6 +269,8 @@ pub fn parse_stat(text: &str) -> Result<Proc, String> {
         uid: None,
         user: None,
         cmdline: Vec::new(),
+        exe: None,
+        command_read: false,
         kthread: num(9) & PF_KTHREAD != 0,
     })
 }
@@ -241,8 +336,12 @@ pub fn apply_statm(proc: &mut Proc, text: &str, page_bytes: u64) {
 }
 
 /// Parse NUL-separated `/proc/[pid]/cmdline`. Empty file (kernel thread)
-/// → empty vec; trailing NUL tolerated.
+/// → empty vec; trailing NUL tolerated. So is a command line the program
+/// overwrote with spaces, which would look like a blank cell.
 pub fn parse_cmdline(bytes: &[u8]) -> Vec<String> {
+    if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
+        return Vec::new();
+    }
     bytes
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -418,10 +517,7 @@ pub fn enrich_one(
     if let Ok(t) = fs::read_under(root, &format!("{base}/statm")) {
         apply_statm(p, &t, page_bytes);
     }
-    let cmdline_path = root.join(format!("{base}/cmdline"));
-    if let Ok(b) = std::fs::read(&cmdline_path) {
-        p.cmdline = parse_cmdline(&b);
-    }
+    p.read_command(root);
     if let Some(uid) = p.uid {
         p.user = passwd.get(&uid).cloned();
     }
@@ -456,6 +552,101 @@ mod tests {
         assert_eq!(p.display_name(), "tool");
         p.cmdline = vec!["avahi-daemon: running [host-4.local]".into()];
         assert_eq!(p.display_name(), "avahi-daemon: running [host-4.local]");
+    }
+
+    #[test]
+    fn display_command_starts_with_the_programs_path() {
+        let mut p = parse_stat("1 (a) S 0 1 1 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0").unwrap();
+        let mut shown = |argv: &[&str], exe: Option<&str>| {
+            p.cmdline = argv.iter().map(|a| a.to_string()).collect();
+            p.exe = exe.map(Into::into);
+            p.display_command(200).unwrap()
+        };
+        let node = Some("/usr/bin/node");
+        assert_eq!(shown(&["node", "app.js"], node), "/usr/bin/node app.js");
+        assert_eq!(shown(&["-bash"], Some("/usr/bin/bash")), "/usr/bin/bash");
+        assert_eq!(
+            shown(&["./tool", "-x"], Some("/home/u/tool")),
+            "/home/u/tool -x"
+        );
+        assert_eq!(
+            shown(&["python3", "a.py"], Some("/usr/bin/python3.14")),
+            "/usr/bin/python3.14 a.py"
+        );
+        // Electron helpers, with and without the arguments joined together
+        let app = Some("/opt/My App/my app");
+        assert_eq!(
+            shown(&["/proc/self/exe", "--type=gpu"], app),
+            "/opt/My App/my app --type=gpu"
+        );
+        assert_eq!(
+            shown(&["/proc/self/exe --type=gpu"], app),
+            "/opt/My App/my app --type=gpu"
+        );
+        assert_eq!(shown(&["my app"], app), "/opt/My App/my app");
+        // a title, or a name of its own
+        assert_eq!(
+            shown(&["nginx: master process"], Some("/usr/bin/nginx")),
+            "/usr/bin/nginx (nginx: master process)"
+        );
+        assert_eq!(
+            shown(&["sh", "-c", "x"], Some("/usr/bin/bash")),
+            "/usr/bin/bash (sh -c x)"
+        );
+        // already a full path: a script or a link keeps the one it was given
+        assert_eq!(shown(&["/bin/vi", "f"], Some("/usr/bin/vim")), "/bin/vi f");
+        // nothing but the path, or nothing but the arguments
+        assert_eq!(shown(&[], node), "/usr/bin/node");
+        assert_eq!(shown(&["sshd: u [priv]"], None), "sshd: u [priv]");
+    }
+
+    #[test]
+    fn a_process_without_a_command_says_why() {
+        let mut p = parse_stat("1 (a) S 0 1 1 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0").unwrap();
+        assert_eq!(p.display_command(100), None, "not read yet");
+        assert_eq!(p.command_key(), None);
+        p.command_read = true;
+        assert!(p.display_command(100).unwrap().contains("only root"));
+        p.state = 'Z';
+        assert!(p.display_command(100).unwrap().contains("exited"));
+        p.state = 'S';
+        p.kthread = true;
+        p.command_read = false;
+        assert_eq!(p.display_command(100).unwrap(), "(kernel thread)");
+        assert_eq!(p.command_key(), None);
+        assert!(parse_cmdline(b"   \0  \0").is_empty());
+    }
+
+    #[test]
+    fn a_program_that_starts_itself_keeps_its_own_name() {
+        let mut p = parse_stat("1 (exe) S 0 1 1 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0").unwrap();
+        p.cmdline = vec!["/proc/self/exe".into(), "--type=gpu".into()];
+        assert_eq!(p.display_name(), "exe");
+        p.exe = Some("/opt/brave/brave".into());
+        assert_eq!(p.display_name(), "brave");
+    }
+
+    #[test]
+    fn reads_the_path_of_a_real_process() {
+        // argv[0] is a title and holds no path
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg0("worker: idle")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut p = collect_one(Path::new("/"), child.id(), 4096, &HashMap::new()).unwrap();
+        // the child may not have got as far as running sleep yet
+        while p.cmdline.first().is_none_or(|a| a != "worker: idle") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            p.read_command(Path::new("/"));
+        }
+        p.read_command(Path::new("/"));
+        let shown = p.display_command(200).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(shown.starts_with('/'), "{shown}");
+        assert!(shown.ends_with(" (worker: idle 60)"), "{shown}");
     }
 
     #[test]

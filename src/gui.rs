@@ -11,6 +11,7 @@ pub mod pages;
 pub mod partitions;
 pub mod proc_table;
 mod status_bar;
+mod terminal;
 
 use crate::bg::SamplerHandle;
 use eframe::egui;

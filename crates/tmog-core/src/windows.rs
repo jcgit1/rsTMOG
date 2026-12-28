@@ -269,6 +269,8 @@ unsafe fn proc_from_entry(entry: &PROCESSENTRY32W) -> Proc {
         uid: None,
         user: process_owner(pid),
         cmdline: Vec::new(),
+        exe: None,
+        command_read: true,
         kthread: false,
     };
 

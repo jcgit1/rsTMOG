@@ -56,7 +56,8 @@ impl Row {
     }
 }
 
-/// Substring filter, case-insensitive, over name/cmdline/user/pid.
+/// Substring filter, case-insensitive, over name/cmdline/program
+/// path/user/pid.
 pub fn matches(row: &Row, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
@@ -79,6 +80,7 @@ pub fn matches(row: &Row, filter: &str) -> bool {
     row.proc
         .cmdline
         .iter()
+        .chain(&row.proc.exe)
         .any(|a| a.to_lowercase().contains(&f))
 }
 
@@ -109,12 +111,12 @@ pub fn sort_rows(rows: &mut [Row], key: SortKey, dir: SortDir) {
                 (None, None) => Ordering::Equal,
             },
             SortKey::Threads => a.proc.threads.cmp(&b.proc.threads),
-            // rows without a command line go last in both directions
-            SortKey::Command => match (a.proc.cmdline.is_empty(), b.proc.cmdline.is_empty()) {
-                (false, false) => a.proc.cmdline.cmp(&b.proc.cmdline),
-                (false, true) => return Ordering::Less,
-                (true, false) => return Ordering::Greater,
-                (true, true) => Ordering::Equal,
+            // rows without a command go last in both directions
+            SortKey::Command => match (a.proc.command_key(), b.proc.command_key()) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => return Ordering::Less,
+                (None, Some(_)) => return Ordering::Greater,
+                (None, None) => Ordering::Equal,
             },
         };
         let ord = match dir {
@@ -282,10 +284,14 @@ mod tests {
         let mut r1 = row(100, 1, "Firefox", 0, None);
         r1.proc.user = Some("jcain".into());
         r1.proc.cmdline = vec!["/usr/lib/firefox/firefox".into()];
-        let rows = [r1];
+        let mut rows = [r1];
         assert!(matches(&rows[0], "fire")); // name, case-insensitive
         assert!(matches(&rows[0], "JCAIN")); // user
         assert!(matches(&rows[0], "lib/firefox")); // cmdline substring
+        rows[0].proc.cmdline.clear();
+        assert!(!matches(&rows[0], "lib/firefox"));
+        rows[0].proc.exe = Some("/usr/lib/firefox/firefox".into());
+        assert!(matches(&rows[0], "lib/firefox")); // program path
         assert!(matches(&rows[0], "100")); // pid
         assert!(!matches(&rows[0], "zzz"));
         assert!(matches(&rows[0], "")); // empty filter = all

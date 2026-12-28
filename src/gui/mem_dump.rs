@@ -1,7 +1,9 @@
 //! "Create memory dump..." on the Processes page: asks where to put it,
 //! then shows progress and the result.
 
+use super::terminal;
 use eframe::egui::{self, RichText};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +42,16 @@ pub struct MemDump {
     folder: String,
     job: Option<Job>,
     result: Option<Result<Dump, String>>,
+    /// Why the last dump could not be opened in gdb.
+    open_error: Option<String>,
+}
+
+/// The gdb command that opens a dump. Without the program, whether there are
+/// symbols depends on gdb finding it by itself.
+fn gdb_command(d: &Dump) -> Vec<OsString> {
+    let mut c: Vec<OsString> = vec!["gdb".into(), "-c".into(), d.path.clone().into()];
+    c.extend(d.program.clone().map(OsString::from));
+    c
 }
 
 /// Space where the dump would go; the folder itself may not exist yet.
@@ -63,6 +75,7 @@ impl MemDump {
         self.password = memdump::needs_password(r.uid);
         self.request = Some(r);
         self.result = None;
+        self.open_error = None;
         true
     }
 
@@ -210,13 +223,24 @@ impl MemDump {
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(d.path.to_string_lossy().into_owned());
                     }
+                    if ui
+                        .button("Open in gdb")
+                        .on_hover_text("Opens the dump in gdb, in a terminal window")
+                        .clicked()
+                    {
+                        self.open_error = terminal::run(&gdb_command(d), d.path.parent()).err();
+                    }
                 });
+                if let Some(why) = &self.open_error {
+                    ui.colored_label(bad, why);
+                }
             }
         }
     }
 
     fn start(&mut self, r: Request, ctx: egui::Context) {
         self.result = None;
+        self.open_error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new((false, 0)));
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -281,6 +305,22 @@ mod tests {
         assert!(!m.open(request()));
     }
 
+    #[test]
+    fn gdb_gets_the_dump_and_the_program_when_known() {
+        let mut d = Dump {
+            path: "/d/my dumps/a.core".into(),
+            bytes: 1,
+            partial: false,
+            program: Some("/usr/bin/a".into()),
+        };
+        assert_eq!(
+            gdb_command(&d),
+            ["gdb", "-c", "/d/my dumps/a.core", "/usr/bin/a"]
+        );
+        d.program = None;
+        assert_eq!(gdb_command(&d), ["gdb", "-c", "/d/my dumps/a.core"]);
+    }
+
     /// `RSTMOG_SHOTS=dir cargo test shots -- --ignored`
     #[test]
     #[ignore]
@@ -296,6 +336,7 @@ mod tests {
                     path: "/home/user/rstmog-dumps/example-4242-20261226T151200Z.core".into(),
                     bytes: 291 << 20,
                     partial: false,
+                    program: None,
                 }));
             }
             let out = Path::new(&dir).join(format!("dump-{theme}.png"));

@@ -354,8 +354,10 @@ impl Sampler {
                             if p.rss_bytes == 0 {
                                 p.rss_bytes = prev_full.rss_bytes;
                             }
-                            if p.cmdline.is_empty() {
+                            if !p.command_read {
                                 p.cmdline = prev_full.cmdline.clone();
+                                p.exe = prev_full.exe.clone();
+                                p.command_read = prev_full.command_read;
                             }
                             if p.user.is_none() {
                                 p.user = prev_full.user.clone();
@@ -491,15 +493,13 @@ impl Sampler {
                 .iter_mut()
                 .map(|r| &mut r.proc)
                 .filter(|p| {
-                    p.cmdline.is_empty()
+                    !p.command_read
                         && !p.kthread
                         && !"ZX".contains(p.state)
                         && wanted.contains(&p.pid)
                 });
             for p in missing.take(CMDLINE_BATCH) {
-                if let Ok(b) = std::fs::read(root.join(format!("proc/{}/cmdline", p.pid))) {
-                    p.cmdline = tmog_core::process::parse_cmdline(&b);
-                }
+                p.read_command(root);
             }
             if !self.detail_requested {
                 self.detail_pids.clear(); // the GUI stopped asking
@@ -941,6 +941,8 @@ mod tests {
             last_cpu: 0,
             user: None,
             cmdline: Vec::new(),
+            exe: None,
+            command_read: false,
             kthread: false,
         }
     }
